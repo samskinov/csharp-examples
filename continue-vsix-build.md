@@ -11,7 +11,7 @@ du CLI (pensés pour les postes derrière un proxy d’entreprise).
 | Ordre | Fichier | Contenu |
 |---|---|---|
 | 1 | `01-continue-improvements.patch` | **Patch consolidé unique** : tout l’ancien empilement 01→12 (ex-02…12 fusionnés) — résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, fallback build core |
-| 2 | `13-continue-stream-recovery-opencode-cli.patch` | **Patch incrémental** à appliquer par-dessus les anciens patchs déjà appliqués (ou par-dessus le patch 01 consolidé) : récupération d’agent FR/EN bornée + `finish_reason`, IDs synthétiques tool_calls, parseurs robustes, assistant/thinking non bloquant, affichage CLI façon opencode (thinking en cours dans le transcript, thinking terminé replié `+ Thought` dépliable clic/`Ctrl+T`, tools inline/cartes, scrollbar, PageUp/PageDown/Home/End/molette/touchpad), virtualisation/scroll GUI et hôte VS Code async/workers |
+| 2 | `13-continue-stream-recovery-opencode-cli.patch` | **Patch incrémental** à appliquer par-dessus les anciens patchs déjà appliqués (ou par-dessus le patch 01 consolidé) : récupération d’agent FR/EN bornée + `finish_reason`, IDs synthétiques tool_calls, parseurs robustes, assistant/thinking non bloquant, affichage CLI façon opencode (thinking en cours dans le transcript, thinking terminé replié `+ Thought` dépliable clic/`Ctrl+T`, tools inline/cartes, scrollbar, PageUp/PageDown/Home/End/molette/touchpad), virtualisation/scroll GUI, hôte VS Code async/workers (historique/JSON, prompts, repo map/tree-sitter, Greptile, cache/async `GlobalContext` et `.continueignore`), clamp des popovers/dropdowns et auto-resize des contrôles |
 
 ⚠️ L’ancien empilement 01→12 a été fusionné dans le seul
 `01-continue-improvements.patch` ; les fichiers 02→12 ne sont plus distribués.
@@ -468,9 +468,14 @@ Validation Node 24.22.3 sur `continue/` après les changements du patch 13 :
   consolidé, arbre identique à l’ancien empilement 40 commits `0e8eee737`) puis
   `13-continue-stream-recovery-opencode-cli.patch` (1 commit, arbre identique à
   `d9bb75ae7`) — arbres comparés sha exacts ;
-- `tsc --noEmit` CLI : OK ;
+- `tsc --noEmit` core, CLI, GUI et VS Code : OK ;
 - tests CLI complets : **1793 passés**, 27 ignorés (171 fichiers) ;
-- build CLI esbuild : OK (bundle 9.34 MB) ;
+- tests GUI complets : **403 passés** (43 fichiers, dont `useStickToBottom.test.tsx` et stress/zero-height `VirtualizedHistory.test.tsx`) ;
+- tests VS Code complets : **99 passés** (9 fichiers) ;
+- tests core `vitest` complets : **1707 passés**, 16 ignorés, 1 todo + les **3 échecs préexistants** connus (`doLoadConfig` ×2, timeout terminal streaming) ;
+- tests core Jest ciblés `GlobalContext` + `openaiTypeConverters` : **49 passés** ;
+- builds core, GUI (`vite build`), CLI (`esbuild`), extension VS Code (`esbuild`) : OK ;
+- `git am` re-vérifié : arbre après 01 = `b8e869fbf5caf08099cd2ae3efb09877dcfd5e87`, arbre après 13 = `7c541e7e7bdd32a025be842e818603c44722a241` (commits de référence identiques) ;
 - aucun changement de `package.json`/lockfile de dépendances.
 
 ## 6. Node 24

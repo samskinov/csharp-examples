@@ -1,17 +1,23 @@
-From f12117b2ea8d04e8d83c9b1f4eefdcb3a1ed4a92 Mon Sep 17 00:00:00 2001
+From 817f735ea327aeb9464db7e8fb32f709eb02d400 Mon Sep 17 00:00:00 2001
 From: Sam <sam@example.com>
 Date: Wed, 23 Dec 2026 17:11:58 +0100
 Subject: [PATCH] fix(agent,cli,gui): stream recovery, async host and
  opencode-style CLI UI
 
 ---
+ core/autocomplete/prefiltering/index.ts       |   4 +-
+ .../commands/slash/built-in-legacy/onboard.ts |   6 +-
  .../providers/GreptileContextProvider.ts      |  66 ++--
  core/core.ts                                  |  12 +-
  core/index.d.ts                               |   2 +
+ core/indexing/continueignore.ts               |  74 +++-
+ core/indexing/shouldIgnore.ts                 |   4 +-
+ core/indexing/walkDir.ts                      |   4 +-
  core/llm/openaiTypeConverters.test.ts         |  34 ++
  core/llm/openaiTypeConverters.ts              |  73 ++--
  core/promptFiles/getPromptFiles.ts            |   9 +-
  .../interceptSystemToolCalls.ts               |  20 +-
+ core/util/GlobalContext.ts                    | 156 ++++++--
  core/util/agentStreamRecovery.ts              |  74 +++-
  core/util/agentStreamRecovery.vitest.ts       |  85 +++++
  core/util/conversationCompaction.ts           |   2 +-
@@ -19,6 +25,7 @@ Subject: [PATCH] fix(agent,cli,gui): stream recovery, async host and
  core/util/history.ts                          |  74 +++-
  core/util/paths.ts                            |  34 ++
  core/util/sessionJson.ts                      | 117 ++++++
+ core/util/sessionJson.vitest.ts               |  30 ++
  core/util/treeSitter.ts                       |   6 +-
  .../src/stream/streamChatResponse.helpers.ts  |  35 +-
  extensions/cli/src/stream/streamResilience.ts |  54 +--
@@ -48,17 +55,24 @@ Subject: [PATCH] fix(agent,cli,gui): stream recovery, async host and
  .../cli/src/ui/utils/transcriptItemKey.ts     |  15 +
  .../StepContainer/StepContainer.tsx           |  19 +-
  .../StyledMarkdownPreview/index.tsx           |  54 ++-
+ .../mainInput/AtMentionDropdown/index.tsx     |  16 +-
+ .../components/ExpandableToolbarPreview.tsx   |   4 +-
+ .../TipTapEditor/utils/getSuggestion.ts       |  26 +-
  .../belowMainInput/ThinkingBlockPeek.tsx      |  54 ++-
+ .../config/components/ConfigItemSelect.tsx    |   6 +-
  gui/src/pages/gui/Chat.tsx                    |  10 +-
  .../pages/gui/ToolCallDiv/ToolCallDisplay.tsx |   2 +-
+ gui/src/pages/gui/VirtualizedHistory.test.tsx |  35 +-
  gui/src/pages/gui/VirtualizedHistory.tsx      |  93 ++---
+ gui/src/pages/gui/useStickToBottom.test.tsx   |  92 +++++
  gui/src/pages/gui/useStickToBottom.ts         | 122 +++++++
  gui/src/redux/slices/sessionSlice.test.ts     | 110 ++++++
  gui/src/redux/slices/sessionSlice.ts          |  53 ++-
  gui/src/redux/thunks/streamNormalInput.ts     |  35 +-
- 51 files changed, 2919 insertions(+), 620 deletions(-)
+ 64 files changed, 3329 insertions(+), 667 deletions(-)
  create mode 100644 core/util/agentStreamRecovery.vitest.ts
  create mode 100644 core/util/sessionJson.ts
+ create mode 100644 core/util/sessionJson.vitest.ts
  create mode 100644 extensions/cli/src/ui/components/QueuedPromptDock.test.tsx
  create mode 100644 extensions/cli/src/ui/components/QueuedPromptDock.tsx
  create mode 100644 extensions/cli/src/ui/components/ThinkingBlock.test.tsx
@@ -68,8 +82,55 @@ Subject: [PATCH] fix(agent,cli,gui): stream recovery, async host and
  create mode 100644 extensions/cli/src/ui/terminal/navigation.test.ts
  create mode 100644 extensions/cli/src/ui/terminal/navigation.ts
  create mode 100644 extensions/cli/src/ui/utils/transcriptItemKey.ts
+ create mode 100644 gui/src/pages/gui/useStickToBottom.test.tsx
  create mode 100644 gui/src/pages/gui/useStickToBottom.ts
 
+diff --git a/core/autocomplete/prefiltering/index.ts b/core/autocomplete/prefiltering/index.ts
+index b322b9e22..fe47dcf36 100644
+--- a/core/autocomplete/prefiltering/index.ts
++++ b/core/autocomplete/prefiltering/index.ts
+@@ -2,7 +2,7 @@ import ignore from "ignore";
+ 
+ import { IDE } from "../..";
+ import {
+-  getGlobalContinueIgArray,
++  getGlobalContinueIgArrayAsync,
+   getWorkspaceContinueIgArray,
+ } from "../../indexing/continueignore";
+ import { getConfigJsonPath } from "../../util/paths";
+@@ -57,7 +57,7 @@ export async function shouldPrefilter(
+   const disableInFiles = [
+     ...(helper.options.disableInFiles ?? []),
+     "*.prompt",
+-    ...getGlobalContinueIgArray(),
++    ...(await getGlobalContinueIgArrayAsync()),
+     ...(await getWorkspaceContinueIgArray(ide)),
+   ];
+   if (await isDisabledForFile(helper.filepath, disableInFiles, ide)) {
+diff --git a/core/commands/slash/built-in-legacy/onboard.ts b/core/commands/slash/built-in-legacy/onboard.ts
+index 500781450..90c8e8235 100644
+--- a/core/commands/slash/built-in-legacy/onboard.ts
++++ b/core/commands/slash/built-in-legacy/onboard.ts
+@@ -1,7 +1,7 @@
+ import ignore from "ignore";
+ 
+ import type { FileType, IDE, SlashCommand } from "../../..";
+-import { getGlobalContinueIgArray } from "../../../indexing/continueignore";
++import { getGlobalContinueIgArrayAsync } from "../../../indexing/continueignore";
+ import { DEFAULT_IGNORE, gitIgArrayFromFile } from "../../../indexing/ignore";
+ import { renderChatMessage } from "../../../util/messageContent";
+ import {
+@@ -54,7 +54,9 @@ const OnboardSlashCommand: SlashCommand = {
+ };
+ 
+ async function getEntriesFilteredByIgnore(dir: string, ide: IDE) {
+-  const ig = ignore().add(DEFAULT_IGNORE).add(getGlobalContinueIgArray());
++  const ig = ignore()
++    .add(DEFAULT_IGNORE)
++    .add(await getGlobalContinueIgArrayAsync());
+   const entries = await ide.listDir(dir);
+ 
+   const ignoreUri = joinPathsToUri(dir, ".gitignore");
 diff --git a/core/context/providers/GreptileContextProvider.ts b/core/context/providers/GreptileContextProvider.ts
 index 611f8a6de..a024d322a 100644
 --- a/core/context/providers/GreptileContextProvider.ts
@@ -226,6 +287,136 @@ index da2d56f2d..b5244dd2e 100644
    /** Arbitrary per-message metadata (IDs, provider-specific info, etc.) */
    metadata?: Record<string, unknown>;
  }
+diff --git a/core/indexing/continueignore.ts b/core/indexing/continueignore.ts
+index a1beffb38..c1c15a674 100644
+--- a/core/indexing/continueignore.ts
++++ b/core/indexing/continueignore.ts
+@@ -3,9 +3,79 @@ import { IDE } from "..";
+ import { getGlobalContinueIgnorePath } from "../util/paths";
+ import { gitIgArrayFromFile } from "./ignore";
+ 
+-export const getGlobalContinueIgArray = () => {
+-  const contents = fs.readFileSync(getGlobalContinueIgnorePath(), "utf8");
++interface GlobalIgnoreCache {
++  filepath: string;
++  mtimeMs: number;
++  size: number;
++  patterns: string[];
++}
++
++let globalIgnoreCache: GlobalIgnoreCache | undefined;
++
++function parseIgnoreFile(contents: string): string[] {
+   return gitIgArrayFromFile(contents);
++}
++
++function getCachedGlobalIgnore(filepath: string): string[] | undefined {
++  try {
++    const stats = fs.statSync(filepath);
++    if (
++      globalIgnoreCache &&
++      globalIgnoreCache.filepath === filepath &&
++      globalIgnoreCache.mtimeMs === stats.mtimeMs &&
++      globalIgnoreCache.size === stats.size
++    ) {
++      return globalIgnoreCache.patterns;
++    }
++  } catch {
++    globalIgnoreCache = undefined;
++  }
++  return undefined;
++}
++
++function setCachedGlobalIgnore(filepath: string, patterns: string[]): void {
++  try {
++    const stats = fs.statSync(filepath);
++    globalIgnoreCache = {
++      filepath,
++      mtimeMs: stats.mtimeMs,
++      size: stats.size,
++      patterns,
++    };
++  } catch {
++    globalIgnoreCache = undefined;
++  }
++}
++
++export const getGlobalContinueIgArray = () => {
++  const filepath = getGlobalContinueIgnorePath();
++  const cached = getCachedGlobalIgnore(filepath);
++  if (cached) return cached;
++  try {
++    const contents = fs.readFileSync(filepath, "utf8");
++    const patterns = parseIgnoreFile(contents);
++    setCachedGlobalIgnore(filepath, patterns);
++    return patterns;
++  } catch (error: any) {
++    if (error?.code === "ENOENT") return [];
++    throw error;
++  }
++};
++
++/** Async extension-host variant: never blocks the VS Code main thread. */
++export const getGlobalContinueIgArrayAsync = async (): Promise<string[]> => {
++  const filepath = getGlobalContinueIgnorePath();
++  const cached = getCachedGlobalIgnore(filepath);
++  if (cached) return cached;
++  try {
++    const contents = await fs.promises.readFile(filepath, "utf8");
++    const patterns = parseIgnoreFile(contents);
++    setCachedGlobalIgnore(filepath, patterns);
++    return patterns;
++  } catch (error: any) {
++    if (error?.code === "ENOENT") return [];
++    return [];
++  }
+ };
+ 
+ export const getWorkspaceContinueIgArray = async (ide: IDE) => {
+diff --git a/core/indexing/shouldIgnore.ts b/core/indexing/shouldIgnore.ts
+index 4898f045b..25f9df7f0 100644
+--- a/core/indexing/shouldIgnore.ts
++++ b/core/indexing/shouldIgnore.ts
+@@ -1,7 +1,7 @@
+ import ignore from "ignore";
+ import type { FileType, IDE } from "../";
+ import { findUriInDirs, getUriPathBasename } from "../util/uri";
+-import { getGlobalContinueIgArray } from "./continueignore";
++import { getGlobalContinueIgArrayAsync } from "./continueignore";
+ import { defaultIgnoreFileAndDir } from "./ignore";
+ import { getIgnoreContext } from "./walkDir";
+ 
+@@ -26,7 +26,7 @@ export async function shouldIgnore(
+ 
+   const defaultAndGlobalIgnores = ignore()
+     .add(defaultIgnoreFileAndDir)
+-    .add(getGlobalContinueIgArray());
++    .add(await getGlobalContinueIgArrayAsync());
+ 
+   let currentDir = uri;
+   let directParent = true;
+diff --git a/core/indexing/walkDir.ts b/core/indexing/walkDir.ts
+index 94c147942..c4463000d 100644
+--- a/core/indexing/walkDir.ts
++++ b/core/indexing/walkDir.ts
+@@ -3,7 +3,7 @@ import ignore, { Ignore } from "ignore";
+ import type { FileType, IDE } from "..";
+ 
+ import { joinPathsToUri } from "../util/uri";
+-import { getGlobalContinueIgArray } from "./continueignore";
++import { getGlobalContinueIgArrayAsync } from "./continueignore";
+ import { defaultIgnoreFileAndDir, gitIgArrayFromFile } from "./ignore";
+ 
+ export interface WalkerOptions {
+@@ -91,7 +91,7 @@ class DFSWalker {
+     let section = Date.now();
+     const defaultAndGlobalIgnores = ignore()
+       .add(this.options.overrideDefaultIgnores ?? defaultIgnoreFileAndDir)
+-      .add(getGlobalContinueIgArray());
++      .add(await getGlobalContinueIgArrayAsync());
+     ignoreFileTime += Date.now() - section;
+ 
+     const rootContext: WalkContext = {
 diff --git a/core/llm/openaiTypeConverters.test.ts b/core/llm/openaiTypeConverters.test.ts
 index 724215e4f..943911b73 100644
 --- a/core/llm/openaiTypeConverters.test.ts
@@ -465,6 +656,224 @@ index bc5d8bee3..3c75d3e87 100644
            },
          ];
        }
+diff --git a/core/util/GlobalContext.ts b/core/util/GlobalContext.ts
+index 44b9b5f11..c5f690430 100644
+--- a/core/util/GlobalContext.ts
++++ b/core/util/GlobalContext.ts
+@@ -56,8 +56,79 @@ export type GlobalContextType = {
+   };
+ };
+ 
++type GlobalContextData = Record<string, any>;
++
++interface GlobalContextCacheEntry {
++  filepath: string;
++  mtimeMs: number;
++  size: number;
++  data: GlobalContextData;
++}
++
++// Global context is read frequently from config/tool paths. Cache the parsed
++// JSON and only re-read when the file changed on disk so the extension host
++// does not synchronously read+parse it on every lookup.
++let globalContextCache: GlobalContextCacheEntry | undefined;
++
++function statFile(filepath: string): fs.Stats | undefined {
++  try {
++    return fs.statSync(filepath);
++  } catch {
++    globalContextCache = undefined;
++    return undefined;
++  }
++}
++
++function getCachedData(filepath: string): GlobalContextData | undefined {
++  const stats = statFile(filepath);
++  if (!stats || !globalContextCache) return undefined;
++  if (
++    globalContextCache.filepath === filepath &&
++    globalContextCache.mtimeMs === stats.mtimeMs &&
++    globalContextCache.size === stats.size
++  ) {
++    return globalContextCache.data;
++  }
++  return undefined;
++}
++
++function setCachedData(filepath: string, data: GlobalContextData): void {
++  try {
++    const stats = fs.statSync(filepath);
++    globalContextCache = {
++      filepath,
++      mtimeMs: stats.mtimeMs,
++      size: stats.size,
++      data,
++    };
++  } catch {
++    globalContextCache = undefined;
++  }
++}
++
++function salvageCorruptedData(raw: string): Partial<GlobalContextType> {
++  let salvaged: Partial<GlobalContextType> = {};
++  try {
++    const match = raw.match(/"sharedConfig"\s*:\s*({[^}]*})/);
++    if (match) {
++      const sharedConfigObj = JSON.parse(match[1]);
++      const salvagedSharedConfig = salvageSharedConfig(sharedConfigObj);
++      if (Object.keys(salvagedSharedConfig).length > 0) {
++        salvaged.sharedConfig = salvagedSharedConfig;
++      }
++    }
++  } catch {
++    // If salvage fails, continue with empty salvaged object
++  }
++  return salvaged;
++}
++
+ /**
+- * A way to persist global state
++ * A way to persist global state.
++ *
++ * Reads are cached by file mtime/size (sync API preserved for existing
++ * callers, but repeated lookups no longer re-read and re-parse JSON). Async
++ * variants are available for async extension-host paths.
+  */
+ export class GlobalContext {
+   update<T extends keyof GlobalContextType>(
+@@ -66,35 +137,22 @@ export class GlobalContext {
+   ) {
+     const filepath = getGlobalContextFilePath();
+     if (!fs.existsSync(filepath)) {
+-      fs.writeFileSync(filepath, JSON.stringify({ [key]: value }, null, 2));
+-    } else {
+-      const data = fs.readFileSync(filepath, "utf-8");
++      const newData: GlobalContextData = { [key]: value };
++      fs.writeFileSync(filepath, JSON.stringify(newData, null, 2));
++      setCachedData(filepath, newData);
++      return;
++    }
+ 
+-      let parsed;
++    let parsed = getCachedData(filepath) as GlobalContextData | undefined;
++    if (!parsed) {
++      const data = fs.readFileSync(filepath, "utf-8");
+       try {
+         parsed = JSON.parse(data);
+       } catch (e: any) {
+         console.warn(
+           `Error updating global context, attempting to salvage security-sensitive values: ${e}`,
+         );
+-
+-        // Attempt to salvage security-sensitive values before deleting
+-        let salvaged: Partial<GlobalContextType> = {};
+-        try {
+-          // Try to partially parse the corrupted data to extract sharedConfig
+-          const match = data.match(/"sharedConfig"\s*:\s*({[^}]*})/);
+-          if (match) {
+-            const sharedConfigObj = JSON.parse(match[1]);
+-            const salvagedSharedConfig = salvageSharedConfig(sharedConfigObj);
+-            if (Object.keys(salvagedSharedConfig).length > 0) {
+-              salvaged.sharedConfig = salvagedSharedConfig;
+-            }
+-          }
+-        } catch {
+-          // If salvage fails, continue with empty salvaged object
+-        }
+-
+-        // Delete the corrupted file and recreate it fresh
++        const salvaged = salvageCorruptedData(data);
+         try {
+           fs.unlinkSync(filepath);
+         } catch (deleteError) {
+@@ -102,23 +160,27 @@ export class GlobalContext {
+             `Error deleting corrupted global context file: ${deleteError}`,
+           );
+         }
+-
+-        // Recreate the file with salvaged values plus the new value
+-        const newData = { ...salvaged, [key]: value };
+-
++        const newData: GlobalContextData = { ...salvaged, [key]: value };
+         fs.writeFileSync(filepath, JSON.stringify(newData, null, 2));
++        setCachedData(filepath, newData);
+         return;
+       }
+-
+-      parsed[key] = value;
+-      fs.writeFileSync(filepath, JSON.stringify(parsed, null, 2));
+     }
++
++    const parsedData: GlobalContextData = parsed ?? {};
++    parsedData[key] = value;
++    fs.writeFileSync(filepath, JSON.stringify(parsedData, null, 2));
++    setCachedData(filepath, parsedData);
+   }
+ 
+   get<T extends keyof GlobalContextType>(
+     key: T,
+   ): GlobalContextType[T] | undefined {
+     const filepath = getGlobalContextFilePath();
++    const cached = getCachedData(filepath);
++    if (cached) {
++      return cached[key];
++    }
+     if (!fs.existsSync(filepath)) {
+       return undefined;
+     }
+@@ -126,12 +188,13 @@ export class GlobalContext {
+     const data = fs.readFileSync(filepath, "utf-8");
+     try {
+       const parsed = JSON.parse(data);
++      setCachedData(filepath, parsed);
+       return parsed[key];
+     } catch (e: any) {
+       console.warn(
+         `Error parsing global context, deleting corrupted file: ${e}`,
+       );
+-      // Delete the corrupted file so it can be recreated fresh
++      globalContextCache = undefined;
+       try {
+         fs.unlinkSync(filepath);
+       } catch (deleteError) {
+@@ -143,6 +206,37 @@ export class GlobalContext {
+     }
+   }
+ 
++  async getAsync<T extends keyof GlobalContextType>(
++    key: T,
++  ): Promise<GlobalContextType[T] | undefined> {
++    const filepath = getGlobalContextFilePath();
++    try {
++      const data = await fs.promises.readFile(filepath, "utf-8");
++      const parsed = JSON.parse(data);
++      setCachedData(filepath, parsed);
++      return parsed[key];
++    } catch {
++      return undefined;
++    }
++  }
++
++  async updateAsync<T extends keyof GlobalContextType>(
++    key: T,
++    value: GlobalContextType[T],
++  ): Promise<void> {
++    const filepath = getGlobalContextFilePath();
++    let data: GlobalContextData = {};
++    try {
++      const raw = await fs.promises.readFile(filepath, "utf-8");
++      data = JSON.parse(raw);
++    } catch {
++      data = {};
++    }
++    data[key] = value;
++    await fs.promises.writeFile(filepath, JSON.stringify(data, null, 2));
++    setCachedData(filepath, data);
++  }
++
+   getSharedConfig(): SharedConfigSchema {
+     const sharedConfig = this.get("sharedConfig") ?? {};
+     const result = sharedConfigSchema.safeParse(sharedConfig);
 diff --git a/core/util/agentStreamRecovery.ts b/core/util/agentStreamRecovery.ts
 index 637ebf597..345f938a2 100644
 --- a/core/util/agentStreamRecovery.ts
@@ -972,6 +1381,42 @@ index 000000000..dce0f1a6f
 +    return JSON.parse(text) as T;
 +  }
 +}
+diff --git a/core/util/sessionJson.vitest.ts b/core/util/sessionJson.vitest.ts
+new file mode 100644
+index 000000000..3f2272a8e
+--- /dev/null
++++ b/core/util/sessionJson.vitest.ts
+@@ -0,0 +1,30 @@
++import { describe, expect, it } from "vitest";
++
++import { parseSessionJson, stringifySessionJson } from "./sessionJson.js";
++
++describe("sessionJson", () => {
++  it("round-trips small sessions synchronously", async () => {
++    const session = { sessionId: "s1", history: [{ message: { role: "user", content: "hi" } }] };
++    const serialized = await stringifySessionJson(session);
++    expect(await parseSessionJson(serialized)).toEqual(session);
++  });
++
++  it("round-trips large sessions through the worker", async () => {
++    const session = {
++      sessionId: "large",
++      history: Array.from({ length: 4 }, () => ({
++        message: {
++          role: "assistant",
++          content: "x".repeat(60_000),
++        },
++        contextItems: [],
++      })),
++    };
++    const serialized = await stringifySessionJson(session);
++    expect(serialized.length).toBeGreaterThan(200_000);
++    const parsed = await parseSessionJson<typeof session>(serialized);
++    expect(parsed.sessionId).toBe("large");
++    expect(parsed.history).toHaveLength(4);
++    expect(parsed.history[0].message.content.length).toBe(60_000);
++  });
++});
 diff --git a/core/util/treeSitter.ts b/core/util/treeSitter.ts
 index 61842ba3e..19c5e0e7e 100644
 --- a/core/util/treeSitter.ts
@@ -4209,6 +4654,116 @@ index 17370da1b..3bd0c5a2b 100644
    return (
      <StyledMarkdown
        fontSize={getFontSize()}
+diff --git a/gui/src/components/mainInput/AtMentionDropdown/index.tsx b/gui/src/components/mainInput/AtMentionDropdown/index.tsx
+index 8db383dd3..fa541b5c7 100644
+--- a/gui/src/components/mainInput/AtMentionDropdown/index.tsx
++++ b/gui/src/components/mainInput/AtMentionDropdown/index.tsx
+@@ -88,7 +88,9 @@ const ItemsDiv = styled.div`
+   font-size: ${fontSize(-2)};
+   overflow-x: hidden;
+   overflow-y: auto;
+-  max-height: 330px;
++  overscroll-behavior: contain;
++  max-height: min(330px, 60vh);
++  max-width: calc(100vw - 16px);
+   padding: 0.2rem;
+   position: relative; // absolute to test tippy.js bug
+ 
+@@ -122,6 +124,9 @@ const QueryInput = styled.textarea`
+ 
+   padding: 0.2rem 0.4rem;
+   width: 240px;
++  max-width: calc(100vw - 48px);
++  max-height: 120px;
++  overflow-y: auto;
+ 
+   color: ${vscForeground};
+ 
+@@ -328,9 +333,17 @@ const AtMentionDropdown = forwardRef((props: AtMentionDropdownProps, ref) => {
+ 
+   const queryInputRef = useRef<HTMLTextAreaElement>(null);
+ 
++  const resizeQueryInput = () => {
++    const input = queryInputRef.current;
++    if (!input) return;
++    input.style.height = "auto";
++    input.style.height = `${Math.min(120, Math.max(28, input.scrollHeight))}px`;
++  };
++
+   useEffect(() => {
+     if (queryInputRef.current) {
+       queryInputRef.current.focus();
++      resizeQueryInput();
+     }
+   }, [querySubmenuItem, queryInputRef]);
+ 
+@@ -468,6 +481,7 @@ const AtMentionDropdown = forwardRef((props: AtMentionDropdownProps, ref) => {
+             rows={1}
+             ref={queryInputRef}
+             placeholder={querySubmenuItem.description}
++            onInput={resizeQueryInput}
+             onKeyDown={(e) => {
+               if (!queryInputRef.current) {
+                 return;
+diff --git a/gui/src/components/mainInput/TipTapEditor/components/ExpandableToolbarPreview.tsx b/gui/src/components/mainInput/TipTapEditor/components/ExpandableToolbarPreview.tsx
+index 6fda2086b..ffab522c7 100644
+--- a/gui/src/components/mainInput/TipTapEditor/components/ExpandableToolbarPreview.tsx
++++ b/gui/src/components/mainInput/TipTapEditor/components/ExpandableToolbarPreview.tsx
+@@ -18,7 +18,7 @@ import { getFontSize } from "../../../../util";
+ import HeaderButtonWithToolTip from "../../../gui/HeaderButtonWithToolTip";
+ 
+ const MAX_PREVIEW_HEIGHT = 100;
+-const MAX_EXPANED_PREVIEW_HEIGHT = MAX_PREVIEW_HEIGHT * 3;
++const MAX_EXPANDED_PREVIEW_HEIGHT_CSS = "min(300px, 40vh)";
+ 
+ const PreviewDiv = styled.div<{
+   borderColor?: string;
+@@ -40,7 +40,7 @@ const ContentContainer = styled.div<{ expanded: boolean }>`
+   position: relative;
+   max-height: ${(props) =>
+     props.expanded
+-      ? `${MAX_EXPANED_PREVIEW_HEIGHT}px`
++      ? MAX_EXPANDED_PREVIEW_HEIGHT_CSS
+       : `${MAX_PREVIEW_HEIGHT}px`};
+   overflow: hidden;
+   display: flex;
+diff --git a/gui/src/components/mainInput/TipTapEditor/utils/getSuggestion.ts b/gui/src/components/mainInput/TipTapEditor/utils/getSuggestion.ts
+index 659f6b56f..e21487bf1 100644
+--- a/gui/src/components/mainInput/TipTapEditor/utils/getSuggestion.ts
++++ b/gui/src/components/mainInput/TipTapEditor/utils/getSuggestion.ts
+@@ -59,7 +59,31 @@ function getSuggestion(
+             interactive: true,
+             trigger: "manual",
+             placement: "bottom-start",
+-            maxWidth: `${window.innerWidth - 24}px`,
++            maxWidth: Math.max(240, window.innerWidth - 24),
++            popperOptions: {
++              modifiers: [
++                {
++                  name: "preventOverflow",
++                  options: {
++                    boundary: "viewport",
++                    padding: 8,
++                    altAxis: true,
++                  },
++                },
++                {
++                  name: "flip",
++                  options: {
++                    boundary: "viewport",
++                    padding: 8,
++                    fallbackPlacements: [
++                      "top-start",
++                      "bottom-end",
++                      "top-end",
++                    ],
++                  },
++                },
++              ],
++            },
+           });
+ 
+           onOpen();
 diff --git a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx b/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
 index 113b36232..7f003ffc6 100644
 --- a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
@@ -4301,6 +4856,23 @@ index 113b36232..7f003ffc6 100644
          </div>
        </div>
      </div>
+diff --git a/gui/src/pages/config/components/ConfigItemSelect.tsx b/gui/src/pages/config/components/ConfigItemSelect.tsx
+index dfd57102f..821c82fb5 100644
+--- a/gui/src/pages/config/components/ConfigItemSelect.tsx
++++ b/gui/src/pages/config/components/ConfigItemSelect.tsx
+@@ -61,7 +61,11 @@ export function ConfigItemSelect({
+         </PopoverButton>
+ 
+         <Transition>
+-          <PopoverPanel className="bg-vsc-input-background absolute z-10 mt-1 w-full rounded-md border border-zinc-700 py-1">
++          <PopoverPanel
++            anchor="bottom start"
++            portal
++            className="bg-vsc-input-background z-50 w-[var(--button-width)] max-w-[calc(100vw-16px)] max-h-[min(320px,60vh)] overflow-y-auto overscroll-contain rounded-md border border-zinc-700 py-1"
++          >
+             {items.map((item) => (
+               <div
+                 key={item.id}
 diff --git a/gui/src/pages/gui/Chat.tsx b/gui/src/pages/gui/Chat.tsx
 index 337a98b1d..88e876a2a 100644
 --- a/gui/src/pages/gui/Chat.tsx
@@ -4342,6 +4914,55 @@ index afc832591..f684ec1b2 100644
          <div className="flex flex-row items-start justify-between gap-1.5">
            <div
              className={`flex min-w-0 flex-row items-center gap-2 transition-colors duration-200 ease-in-out ${
+diff --git a/gui/src/pages/gui/VirtualizedHistory.test.tsx b/gui/src/pages/gui/VirtualizedHistory.test.tsx
+index 54da3f3c5..d0ceee059 100644
+--- a/gui/src/pages/gui/VirtualizedHistory.test.tsx
++++ b/gui/src/pages/gui/VirtualizedHistory.test.tsx
+@@ -1,6 +1,6 @@
+ import { createRef } from "react";
+ 
+-import { render, screen } from "@testing-library/react";
++import { act, render, screen } from "@testing-library/react";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ import type { ChatHistoryItemWithMessageId } from "../../redux/slices/sessionSlice";
+@@ -86,3 +86,36 @@ describe("VirtualizedHistory", () => {
+     expect(screen.getAllByTestId("row").length).toBeLessThan(items.length);
+   });
+ });
++
++describe("VirtualizedHistory stress and zero-height rows", () => {
++  beforeEach(() => {
++    vi.stubGlobal("ResizeObserver", MockResizeObserver);
++    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
++      return setTimeout(() => callback(0), 0) as unknown as number;
++    });
++    vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("keeps a bounded mounted window for a very large conversation", () => {
++    renderHistory(makeItems(2000));
++    const rows = screen.getAllByTestId("row");
++    expect(rows.length).toBeGreaterThan(0);
++    expect(rows.length).toBeLessThan(2000);
++    expect(screen.getByText("header")).toBeTruthy();
++    expect(screen.getByText("footer")).toBeTruthy();
++  });
++
++  it("does not drop rows when measurements report zero height", async () => {
++    await act(async () => {
++      renderHistory(makeItems(150));
++      await new Promise((resolve) => setTimeout(resolve, 10));
++    });
++    expect(screen.getAllByTestId("row").length).toBeGreaterThan(0);
++    expect(screen.getByText("header")).toBeTruthy();
++    expect(screen.getByText("footer")).toBeTruthy();
++  });
++});
 diff --git a/gui/src/pages/gui/VirtualizedHistory.tsx b/gui/src/pages/gui/VirtualizedHistory.tsx
 index 47dc6484d..9ad409ee9 100644
 --- a/gui/src/pages/gui/VirtualizedHistory.tsx
@@ -4525,6 +5146,104 @@ index 47dc6484d..9ad409ee9 100644
          {items.slice(startIndex, endIndex).map((item, visibleIndex) => {
            const index = startIndex + visibleIndex;
            return (
+diff --git a/gui/src/pages/gui/useStickToBottom.test.tsx b/gui/src/pages/gui/useStickToBottom.test.tsx
+new file mode 100644
+index 000000000..400956353
+--- /dev/null
++++ b/gui/src/pages/gui/useStickToBottom.test.tsx
+@@ -0,0 +1,92 @@
++import { act, render, screen } from "@testing-library/react";
++import { useRef } from "react";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++import { useStickToBottom } from "./useStickToBottom";
++
++let resizeCallbacks: Array<ResizeObserverCallback> = [];
++
++class MockResizeObserver {
++  constructor(callback: ResizeObserverCallback) {
++    resizeCallbacks.push(callback);
++  }
++  observe() {}
++  unobserve() {}
++  disconnect() {}
++}
++
++function Harness({ resetKey }: { resetKey: number }) {
++  const scrollRef = useRef<HTMLDivElement>(null);
++  const contentRef = useRef<HTMLDivElement>(null);
++  useStickToBottom(scrollRef, { contentRef, resetKey });
++  return (
++    <div data-testid="scroller" ref={scrollRef}>
++      <div ref={contentRef} />
++    </div>
++  );
++}
++
++describe("useStickToBottom", () => {
++  beforeEach(() => {
++    resizeCallbacks = [];
++    vi.stubGlobal("ResizeObserver", MockResizeObserver);
++    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
++      cb(0);
++      return 1;
++    });
++    vi.stubGlobal("cancelAnimationFrame", () => {});
++    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
++      configurable: true,
++      get() {
++        return (this as any).__testScrollHeight ?? 0;
++      },
++    });
++    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
++      configurable: true,
++      get() {
++        return (this as any).__testClientHeight ?? 200;
++      },
++    });
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++    delete (HTMLElement.prototype as any).scrollHeight;
++    delete (HTMLElement.prototype as any).clientHeight;
++  });
++
++  it("pins to the bottom, unlocks on user scroll up and relocks at bottom", () => {
++    const { rerender } = render(<Harness resetKey={0} />);
++    const scroller = screen.getByTestId("scroller") as HTMLDivElement & {
++      __testScrollHeight?: number;
++      __testClientHeight?: number;
++    };
++    scroller.__testScrollHeight = 600;
++    scroller.__testClientHeight = 200;
++
++    rerender(<Harness resetKey={1} />);
++    expect(scroller.scrollTop).toBe(600);
++    expect(scroller.style.overflowAnchor).toBe("none");
++
++    act(() => {
++      scroller.scrollTop = 250;
++      scroller.dispatchEvent(new Event("scroll"));
++    });
++    expect(scroller.style.overflowAnchor).toBe("auto");
++
++    // Content growth / resize must not pull the reader away from history.
++    act(() => {
++      scroller.__testScrollHeight = 800;
++      resizeCallbacks.forEach((cb) => cb([] as any, {} as any));
++    });
++    expect(scroller.scrollTop).toBe(250);
++
++    // Returning to the bottom re-enables follow mode.
++    act(() => {
++      scroller.__testScrollHeight = 800;
++      scroller.scrollTop = 600;
++      scroller.dispatchEvent(new Event("scroll"));
++    });
++    expect(scroller.style.overflowAnchor).toBe("none");
++  });
++});
 diff --git a/gui/src/pages/gui/useStickToBottom.ts b/gui/src/pages/gui/useStickToBottom.ts
 new file mode 100644
 index 000000000..c731f025f

@@ -10,10 +10,13 @@
 > `finish_reason`/tool calls sans id, parseurs, freezes renderer/extension host
 > async, affichage CLI façon opencode avec thinking replié/dépliable, tool
 > cards, scrollbar et navigation clavier/souris/touchpad, live streaming dans
-> le transcript). Validation : CLI 1791 tests passés / 27 ignorés, tsc + build
-> CLI OK, `git am` 01+13 vérifié sur `5522c6f44`, arbres identiques aux commits
-> de référence. Les sections historiques ci-dessous gardent la trace de
-> l’audit 01→12.
+> le transcript), clamp des popovers/dropdowns et auto-resize des contrôles,
+> cache/async `GlobalContext` et `.continueignore`, tests GUI
+> scroll/stress/zero-height et test async JSON sessions. Validation finale :
+> CLI 1793 passés / 27 ignorés, GUI 403 passés, VS Code 99 passés, core vitest
+> 1707 passés + 3 échecs préexistants, builds/tsc OK, `git am` 01+13 vérifié
+> sur `5522c6f44` (arbres identiques aux commits de référence). Les sections
+> historiques ci-dessous gardent la trace de l’audit 01→12.
 
 Audit du 2026-12-23 sur le checkout `continue/` (HEAD `c6449048e`, empilement
 01→10 appliqué, arbre de travail propre). Audit en lecture seule : aucun code
