@@ -41,6 +41,7 @@ jobs:
           git am ../09-continue-no-web-fullscreen-cli.patch
           git am ../10-continue-runtime-maturity.patch
           git am ../11-continue-audit-fixes-cli-ux.patch
+          git am ../12-continue-core-build-fix.patch
           git status --short
 
       - name: Build internal packages

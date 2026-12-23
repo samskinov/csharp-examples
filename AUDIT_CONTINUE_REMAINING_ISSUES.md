@@ -392,3 +392,15 @@ sur `refs/heads/main`) corrige les points du plan
 
 Validation finale (build/tests uniques Node 24.22.3) : voir la section
 « Validation finale » de `continue-vsix-build.md` (mise à jour après le run).
+
+
+## Correctif patch 12 — compilation core sans rebuild config-yaml
+
+Après application du patch 11, `core` référençait directement
+`model.reasoningEffortOptions` et `capabilities.includes("reasoning")` depuis
+`@continuedev/config-yaml`. Sur une machine où `packages/config-yaml/dist`
+n’avait pas été reconstruit, `tsc` échouait avec
+`Property 'reasoningEffortOptions' does not exist on type 'ModelConfig'`.
+`12-continue-core-build-fix.patch` utilise une vue typée rétro-compatible dans
+`core/config/yaml/models.ts` : le core compile avec les anciens comme les
+nouveaux types `config-yaml` (vérifié en simulant l’ancien `models.d.ts`).

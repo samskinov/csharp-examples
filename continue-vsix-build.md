@@ -1,12 +1,12 @@
 # Installer / compiler Continue (VS Code + CLI) avec les patchs
 
-Ce repo fournit **11 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
+Ce repo fournit **12 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
 main) qui suppriment les dépendances aux binaires natifs (SQLite natif,
 ripgrep), rendent le build reproductible depuis le registry npm seul et
 corrigent l'activation Windows — pensés pour les postes derrière un proxy
 d'entreprise.
 
-## Les 11 patchs (dans cet ordre)
+## Les 12 patchs (dans cet ordre)
 
 | Ordre | Fichier | Contenu |
 |---|---|---|
@@ -21,8 +21,9 @@ d'entreprise.
 | 9 | `09-continue-no-web-fullscreen-cli.patch` | 1 commit : suppression complète des tools et context providers web (`search_web`, `fetch_url_content`, `@web`, `@url`, Google/HTTP), blocage des clients réseau dans le terminal (curl, wget, ssh, Invoke-WebRequest, Test-NetConnection…), et TUI plein écran avec viewport interne, scroll clavier/molette, redimensionnement et chatbox toujours en bas |
 | 10 | `10-continue-runtime-maturity.patch` | 8 commits : autonomie agent CLI/GUI bornée, états terminaux explicites, récupération des annonces/réponses vides, parser texte fail-closed, annulation réseau/tools/retry, queues bornées et backpressure, listeners/lifecycle webview, virtualisation pondérée, TUI souris/Unicode/sanitisation, locks monorepo reproductibles et packaging VSCE local sans `npx` |
 | 11 | `11-continue-audit-fixes-cli-ux.patch` | 1 commit : correctifs audit post-patch 10 (streaming texte/thinking CLI, buffer webview sans abort, worker de recherche VS Code, permissions/politiques CLI+GUI, compaction/queue/Bash, `/cd` arbre, parseur JSON+TOOL_NAME, docs outils, fallback `config.yaml` reasoningEffortOptions) |
+| 12 | `12-continue-core-build-fix.patch` | 1 commit : rend `core` compilable même si `packages/config-yaml/dist` n’est pas encore rebuild (types `reasoningEffortOptions`/capacité `reasoning` rétro-compatibles dans `core/config/yaml/models.ts`) |
 
-⚠️ Empilement vérifié : `git am` 14+4+1+6+1+1+1+1+1+8+1 = **39 commits** sur
+⚠️ Empilement vérifié : `git am` 14+4+1+6+1+1+1+1+1+8+1+1 = **40 commits** sur
 `refs/heads/main` propre.
 
 ### Correctifs du patch 07 (vérifiés)
@@ -68,7 +69,7 @@ git clone https://github.com/continuedev/continue continue
 cd continue
 git checkout main
 
-:: télécharger les 11 patchs depuis ce repo (navigateur OK) :
+:: télécharger les 12 patchs depuis ce repo (navigateur OK) :
 ::   raw.githubusercontent.com/samskinov/csharp-examples/main/<fichier>.patch
 git am 01-continue-improvements.patch
 git am 02-continue-cli-modes.patch
@@ -81,6 +82,7 @@ git am 08-continue-cli-streaming-vscode.patch
 git am 09-continue-no-web-fullscreen-cli.patch
 git am 10-continue-runtime-maturity.patch
 git am 11-continue-audit-fixes-cli-ux.patch
+git am 12-continue-core-build-fix.patch
 :: (secours si git am échoue : git apply -3 <fichier>)
 ```
 
@@ -522,6 +524,14 @@ Validation finale du patch 11 sur l’empilement 01→11 (39 commits) avec Node
 - fallback `config.yaml` raisonnement/efforts documenté ci-dessus
   (`capabilities: [reasoning]`, `reasoningEffortOptions`,
   `defaultCompletionOptions.reasoning/reasoningEffort/reasoningBudgetTokens`).
+
+Validation du patch 12 (correctif build core) avec Node 24.22.3 :
+
+- reproduction du type `reasoningEffortOptions` absent du dist `config-yaml` :
+  typecheck `core` (`tsc --noEmit`) OK avec types `config-yaml` anciens
+  simulés, puis `npm run build` core OK après restauration/rebuild ;
+- `tsc --noEmit` CLI OK après correctif ;
+- `git am` du patch 12 sur le commit du patch 11 : OK.
 
 Validation finale des patchs 01→10 sur un clone neuf, base `5522c6f`, avec
 Node **24.15.0** et npm 11 :
