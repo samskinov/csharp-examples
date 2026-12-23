@@ -1,0 +1,2880 @@
+From de1fd9fc7c4fcde00a9e5bfec2ea9644e74c97b3 Mon Sep 17 00:00:00 2001
+From: Sam <sam@example.com>
+Date: Wed, 23 Dec 2026 19:03:32 +0100
+Subject: [PATCH] fix(agent,cli,gui): strict text tool protocol and Cline-like
+ chat display
+
+---
+ core/llm/defaultSystemMessages.ts             |  14 +
+ core/tools/builtIn.ts                         |   1 +
+ core/tools/callTool.ts                        |   3 +
+ core/tools/definitions/attemptCompletion.ts   |  41 +++
+ core/tools/definitions/index.ts               |   1 +
+ .../implementations/attemptCompletion.ts      |  13 +
+ core/tools/index.ts                           |   1 +
+ .../toolCodeblocks/index.ts                   |  33 +-
+ core/tools/toolCallSanitization.ts            |   1 +
+ core/tools/toolPriority.ts                    |   1 +
+ core/util/agentStreamRecovery.ts              | 194 ++++++++++-
+ core/util/agentStreamRecovery.vitest.ts       | 111 ++++++
+ core/util/sessionJson.ts                      | 201 ++++++++---
+ .../cli/src/permissions/defaultPolicies.ts    |   2 +
+ ...treamChatResponse.autoContinuation.test.ts |  16 +-
+ .../cli/src/stream/streamChatResponse.test.ts |  47 +++
+ .../cli/src/stream/streamChatResponse.ts      | 119 +++++--
+ extensions/cli/src/stream/streamResilience.ts |  27 +-
+ extensions/cli/src/systemMessage.ts           |   2 +-
+ extensions/cli/src/tools/allBuiltIns.ts       |   2 +
+ extensions/cli/src/tools/attemptCompletion.ts |  29 ++
+ extensions/cli/src/tools/builtInToolNames.ts  |   1 +
+ extensions/cli/src/tools/index.tsx            |   2 +
+ extensions/cli/src/tools/textToolMode.ts      |  17 +-
+ .../StepContainerPreToolbar/index.tsx         |   6 +-
+ .../mainInput/TipTapEditor/TipTapEditor.tsx   |   2 +-
+ .../belowMainInput/ThinkingBlockPeek.tsx      |  27 +-
+ gui/src/index.css                             |  44 +++
+ gui/src/pages/gui/Chat.tsx                    |  80 ++++-
+ .../gui/ToolCallDiv/SimpleToolCallUI.tsx      |   8 +-
+ gui/src/pages/gui/ToolCallDiv/index.tsx       |   7 +-
+ gui/src/pages/gui/VirtualizedHistory.test.tsx |   5 +
+ gui/src/pages/gui/VirtualizedHistory.tsx      | 329 ++++++++++++++----
+ gui/src/pages/gui/usePersistentDisclosure.ts  |  44 +++
+ gui/src/redux/selectors/selectActiveTools.ts  |  33 +-
+ gui/src/redux/slices/sessionSlice.ts          |  22 ++
+ gui/src/redux/thunks/callToolById.ts          |  50 +++
+ .../thunks/streamNormalInput.recovery.test.ts |  38 ++
+ gui/src/redux/thunks/streamNormalInput.ts     |  95 +++--
+ gui/src/redux/thunks/streamResponse.ts        |  49 +++
+ 40 files changed, 1508 insertions(+), 210 deletions(-)
+ create mode 100644 core/tools/definitions/attemptCompletion.ts
+ create mode 100644 core/tools/implementations/attemptCompletion.ts
+ create mode 100644 extensions/cli/src/tools/attemptCompletion.ts
+ create mode 100644 gui/src/pages/gui/usePersistentDisclosure.ts
+
+diff --git a/core/llm/defaultSystemMessages.ts b/core/llm/defaultSystemMessages.ts
+index 97a8a9f31..4a2a3d979 100644
+--- a/core/llm/defaultSystemMessages.ts
++++ b/core/llm/defaultSystemMessages.ts
+@@ -55,6 +55,15 @@ real blocker prevents progress, the runtime budget or turn limit is reached, or
+ the user cancels. Do not stop after merely announcing the next step, and do not
+ claim completion before checking the result when a check is available.
+ 
++MANDATORY TOOL PROTOCOL: every assistant response in agent/plan mode that has
++tools available MUST contain a real tool call. Never end a turn with prose or
++an announcement alone ("I will create the files", "je vais créer les
++fichiers", "let me finalize…"). When the task is complete, call the
++attempt_completion tool with the complete final answer in its \`result\`
++argument. When you need a clarification, call AskQuestion. If tools are used in
++text mode, emit the exact fenced \`\`\`tool block format documented in the
++system prompt; prose is allowed only alongside a tool call as narration.
++
+ These are prompt-level autonomy guidelines, not a replacement for runtime
+ limits. The application may still stop the turn for permissions, a configured
+ budget or turn limit, cancellation, or a provider error.`;
+@@ -87,6 +96,8 @@ ${AGENT_AUTONOMY_INSTRUCTIONS}
+   read-only calls may run together; do not narrate the next step between calls.
+   When you need a clarification, a preference or a decision from the user, call
+   AskQuestion instead of writing a question in prose and ending the turn.
++  When the task is complete, call attempt_completion with the complete final
++  answer in \`result\`; never end with prose alone.
+   To modify existing files, prefer ApplyPatch (one atomic patch, multiple files);
+   use single_find_and_replace or multi_edit for a small exact replacement. Use
+   create_new_file only for a brand-new file; to fully rewrite an existing file,
+@@ -124,6 +135,9 @@ export const DEFAULT_PLAN_SYSTEM_MESSAGE = `\
+   Execute a read-only tool immediately when it is needed. Do not announce the next
+   tool action in prose before calling it.
+   Do not use an edit tool or terminal command to change project files in plan mode.
++  Every response in plan mode with tools available must contain a real tool
++  call; when the plan or answer is complete, call attempt_completion with the
++  complete result. Never end with prose or an announcement alone.
+ 
+ ${CODEBLOCK_FORMATTING_INSTRUCTIONS}
+ 
+diff --git a/core/tools/builtIn.ts b/core/tools/builtIn.ts
+index 69a5631ef..2170d30db 100644
+--- a/core/tools/builtIn.ts
++++ b/core/tools/builtIn.ts
+@@ -16,6 +16,7 @@ export enum BuiltInToolNames {
+   CodebaseTool = "codebase",
+   ReadSkill = "read_skill",
+   AskQuestion = "AskQuestion",
++  AttemptCompletion = "attempt_completion",
+   ReadManyFiles = "ReadManyFiles",
+   GitStatus = "GitStatus",
+   GitDiff = "GitDiff",
+diff --git a/core/tools/callTool.ts b/core/tools/callTool.ts
+index bac6ccc6c..4d30928ed 100644
+--- a/core/tools/callTool.ts
++++ b/core/tools/callTool.ts
+@@ -14,6 +14,7 @@ import { lsToolImpl } from "./implementations/lsTool";
+ import { readCurrentlyOpenFileImpl } from "./implementations/readCurrentlyOpenFile";
+ import { readFileImpl } from "./implementations/readFile";
+ import { askQuestionImpl } from "./implementations/askQuestion";
++import { attemptCompletionImpl } from "./implementations/attemptCompletion";
+ import { gitDiffImpl, gitLogImpl, gitStatusImpl } from "./implementations/gitTools";
+ import { getProblemsImpl } from "./implementations/getProblems";
+ import { getDocumentSymbolsImpl } from "./implementations/getDocumentSymbols";
+@@ -245,6 +246,8 @@ export async function callBuiltInTool(
+       return await getDocumentSymbolsImpl(args, extras);
+     case BuiltInToolNames.AskQuestion:
+       return await askQuestionImpl(args, extras);
++    case BuiltInToolNames.AttemptCompletion:
++      return await attemptCompletionImpl(args, extras);
+     case BuiltInToolNames.ReadFile:
+       return await readFileImpl(args, extras);
+     case BuiltInToolNames.ReadFileRange:
+diff --git a/core/tools/definitions/attemptCompletion.ts b/core/tools/definitions/attemptCompletion.ts
+new file mode 100644
+index 000000000..991e7d866
+--- /dev/null
++++ b/core/tools/definitions/attemptCompletion.ts
+@@ -0,0 +1,41 @@
++import { Tool } from "../..";
++import { BUILT_IN_GROUP_NAME, BuiltInToolNames } from "../builtIn";
++
++/**
++ * Mandatory terminal tool for agent/plan modes. A turn is never considered
++ * complete from prose alone: the model must call this tool with the final
++ * answer (or AskQuestion for a genuine clarification).
++ */
++export const attemptCompletionTool: Tool = {
++  type: "function",
++  displayTitle: "Attempt Completion",
++  wouldLikeTo: "finish the task",
++  isCurrently: "finishing the task",
++  hasAlready: "finished the task",
++  readonly: true,
++  isInstant: false,
++  defaultToolPolicy: "allowedWithoutPermission",
++  group: BUILT_IN_GROUP_NAME,
++  function: {
++    name: BuiltInToolNames.AttemptCompletion,
++    description:
++      "Finish the current task and deliver the final answer to the user. Call this tool ONLY when the requested work is actually complete (or you have verified the result). Put the complete final answer in `result`.",
++    parameters: {
++      type: "object",
++      required: ["result"],
++      properties: {
++        result: {
++          type: "string",
++          description:
++            "The complete final answer / result for the user. Do not leave the answer only in prose outside the tool call.",
++        },
++      },
++    },
++  },
++  systemMessageDescription: {
++    prefix:
++      "When the task is complete, call attempt_completion with the final result in the `result` argument. Never finish with prose alone in agent/plan mode.",
++    exampleArgs: [["result", "I implemented the requested changes and verified the build."]],
++  },
++  toolCallIcon: "CheckIcon",
++};
+diff --git a/core/tools/definitions/index.ts b/core/tools/definitions/index.ts
+index 623a68bb2..e68652dca 100644
+--- a/core/tools/definitions/index.ts
++++ b/core/tools/definitions/index.ts
+@@ -1,5 +1,6 @@
+ export { codebaseTool } from "./codebaseTool";
+ export { askQuestionTool } from "./askQuestion";
++export { attemptCompletionTool } from "./attemptCompletion";
+ export {
+   gitStatusTool,
+   gitDiffTool,
+diff --git a/core/tools/implementations/attemptCompletion.ts b/core/tools/implementations/attemptCompletion.ts
+new file mode 100644
+index 000000000..658eb5b65
+--- /dev/null
++++ b/core/tools/implementations/attemptCompletion.ts
+@@ -0,0 +1,13 @@
++import { ToolImpl } from ".";
++import { getStringArg } from "../parseArgs";
++
++export const attemptCompletionImpl: ToolImpl = async (args) => {
++  const result = getStringArg(args, "result");
++  return [
++    {
++      name: "Task completed",
++      description: "Final result",
++      content: result,
++    },
++  ];
++};
+diff --git a/core/tools/index.ts b/core/tools/index.ts
+index 9a9de614d..e204ed1a1 100644
+--- a/core/tools/index.ts
++++ b/core/tools/index.ts
+@@ -7,6 +7,7 @@ export const getBaseToolDefinitions = () => [
+   toolDefinitions.readFileTool,
+   toolDefinitions.readFileRangeTool,
+   toolDefinitions.askQuestionTool,
++  toolDefinitions.attemptCompletionTool,
+   toolDefinitions.readManyFilesTool,
+   toolDefinitions.gitStatusTool,
+   toolDefinitions.gitDiffTool,
+diff --git a/core/tools/systemMessageTools/toolCodeblocks/index.ts b/core/tools/systemMessageTools/toolCodeblocks/index.ts
+index 580c0a2eb..811541620 100644
+--- a/core/tools/systemMessageTools/toolCodeblocks/index.ts
++++ b/core/tools/systemMessageTools/toolCodeblocks/index.ts
+@@ -14,20 +14,18 @@ export class SystemMessageToolCodeblocksFramework
+   ];
+ 
+   toolCallStateToSystemToolCall(state: ToolCallState): string {
+-    let parts = ["```tool"];
+-    parts.push(`TOOL_NAME: ${state.toolCall.function.name}`);
++    // Canonical text-protocol representation shared by prompt and history.
++    // Legacy TOOL_NAME/BEGIN_ARG parsing remains accepted for compatibility.
++    let args: Record<string, unknown> = {};
+     try {
+-      for (const arg in state.parsedArgs) {
+-        parts.push(`BEGIN_ARG: ${arg}`);
+-        parts.push(JSON.stringify(state.parsedArgs[arg]));
+-        parts.push(`END_ARG`);
+-      }
+-    } catch (e) {
+-      console.log("Failed to stringify json args", state.parsedArgs);
++      args = { ...(state.parsedArgs ?? {}) };
++    } catch {
++      args = {};
+     }
+-    // TODO - include tool call id for parallel. Confuses dumb models
+-    parts.push("```");
+-    return parts.join("\n");
++    return `\`\`\`tool\n${JSON.stringify({
++      name: state.toolCall.function.name,
++      arguments: args,
++    })}\n\`\`\``;
+   }
+ 
+   handleToolCallBuffer = handleToolCallBuffer;
+@@ -81,12 +79,13 @@ export class SystemMessageToolCodeblocksFramework
+     return toolDefinition.trim();
+   }
+ 
+-  systemMessagePrefix = `You have access to tools. To call a tool, you MUST respond with EXACTLY the tool code block format shown below.
++  systemMessagePrefix = `You have access to tools. Every assistant response MUST contain at least one real tool call in your response.
+ 
+-CRITICAL: Follow the exact syntax. Prefer the TOOL_NAME format; a single JSON object in a \`\`\`tool fence is also accepted. Do not use XML tags or any other format for tool calls.
++CRITICAL: Use the canonical text-tool format: a single fenced \`\`\`tool block containing one JSON object {"name":"tool_name","arguments":{...}}. Do not use XML tags or any other format for tool calls.
++The ONLY valid way to finish the task is to call attempt_completion with the complete final answer in its "result" argument. Never end a turn with prose alone or with an announcement like "I will create the files" / "je vais créer les fichiers".
+ When an available tool is the correct next action, execute it immediately.
+ Do not write "I will read/search/analyze/edit/run" before the tool call.
+-Do not mix planning narration with tool calls.`;
++Do not mix planning narration with tool calls; prose is allowed only alongside a real tool call.`;
+ 
+   systemMessageSuffix = `RULES FOR TOOL USE:
+ 1. To call a tool, output a tool code block using EXACTLY the format shown above.
+@@ -94,12 +93,12 @@ Do not mix planning narration with tool calls.`;
+ 3. You may emit several tool blocks in one response when the calls are independent read-only operations. Emit write or edit calls one at a time.
+ 4. All tool code blocks MUST be at the end of your response. Stop immediately after the last closing fence.
+ 5. Do NOT wrap tool calls in XML tags like <tool_call> or <function=...>.
+-6. Prefer the TOOL_NAME format; JSON {"name","arguments"} inside a \`\`\`tool fence is accepted as a fallback.
++6. Use the canonical JSON format {"name","arguments"} inside a \`\`\`tool fence. Legacy TOOL_NAME/BEGIN_ARG is accepted only as fallback.
+ 7. Do NOT invent tools that are not listed above.
+ 8. If the user's request can be addressed with a listed tool, use it rather than guessing.
+ 9. Do not perform actions with hypothetical files. Use tools to find relevant files.
+ 10. Do not repeat the same tool call with the same arguments when it produces no new result.
+-11. Use prose only for clarification, a concise tool result summary, or the final answer.
++11. Use prose only alongside a real tool call (narration/results). For a clarification call AskQuestion; for the final answer call attempt_completion with the complete result. Never finish with prose alone.
+ 12. Every required argument must be present. If a call is rejected for invalid or missing arguments, read the schema in the error, fix the arguments, and call it again. Never repeat the same invalid call.
+ 13. If write tools are available and the user asks to modify files, prefer ApplyPatch (one atomic patch, multiple files). Use single_find_and_replace or multi_edit for a small exact replacement. Use create_new_file only for a brand-new file; to fully rewrite an existing file, use ApplyPatch or edit_existing_file. Do not use run_terminal_command with sed, awk, cat, echo, tee or Python to modify project files.
+ 14. When you need a clarification, a preference or a decision from the user, call AskQuestion instead of writing a question in prose and ending the turn.
+diff --git a/core/tools/toolCallSanitization.ts b/core/tools/toolCallSanitization.ts
+index b02ed0064..26e32eb70 100644
+--- a/core/tools/toolCallSanitization.ts
++++ b/core/tools/toolCallSanitization.ts
+@@ -86,6 +86,7 @@ const TOOL_NAME_ALIASES: Record<string, readonly string[]> = {
+   view_diff: ["Diff", "viewDiff"],
+   read_currently_open_file: ["ReadCurrentlyOpenFile"],
+   ask_question: ["AskQuestion", "askQuestion"],
++  attempt_completion: ["AttemptCompletion", "attemptCompletion"],
+   read_many_files: ["ReadManyFiles", "readManyFiles", "ReadMany"],
+   git_status: ["GitStatus", "gitStatus"],
+   git_diff: ["GitDiff", "gitDiff"],
+diff --git a/core/tools/toolPriority.ts b/core/tools/toolPriority.ts
+index 72f6e7793..8a0e7e008 100644
+--- a/core/tools/toolPriority.ts
++++ b/core/tools/toolPriority.ts
+@@ -25,6 +25,7 @@ const PRIORITY_GROUPS: string[][] = [
+   ["git_diff", "GitDiff"],
+   ["git_log", "GitLog"],
+   ["Checklist", "checklist"],
++  ["attempt_completion", "AttemptCompletion"],
+   ["AskQuestion", "ask_question"],
+   ["CheckBackgroundJob", "check_background_job"],
+   ["read_skill", "Skills"],
+diff --git a/core/util/agentStreamRecovery.ts b/core/util/agentStreamRecovery.ts
+index 345f938a2..a93849565 100644
+--- a/core/util/agentStreamRecovery.ts
++++ b/core/util/agentStreamRecovery.ts
+@@ -9,10 +9,179 @@ export type AgentStreamRecoveryReason =
+   | "reasoning-only"
+   | "tool-announcement"
+   | "ambiguous-after-tools"
+-  | "invalid-tool-call";
++  | "invalid-tool-call"
++  | "protocol-violation";
+ 
+ export const MAX_AMBIGUOUS_RESPONSE_RECOVERIES = 2;
+ 
++/** Strict text/native protocol: a turn may never end on prose alone. */
++export const MAX_PROTOCOL_RECOVERIES = 2;
++export const ATTEMPT_COMPLETION_TOOL_NAME = "attempt_completion";
++export const PROTOCOL_STALLED_MESSAGE =
++  'The model did not emit a valid tool call after automatic protocol recovery. The task remains incomplete; type "continue" to retry the pending action instead of starting a new plan.';
++
++export function isAttemptCompletionToolName(name: unknown): boolean {
++  if (typeof name !== "string") return false;
++  return normalizeToolName(name) === "attemptcompletion" ||
++    normalizeToolName(name) === "attempt_completion";
++}
++
++function normalizeToolName(name: string): string {
++  return name.trim().toLowerCase().replace(/[\s-]+/g, "_");
++}
++
++export function buildProtocolReminder(
++  format: "native" | "json" | "tool-name" = "json",
++): string {
++  if (format === "native") {
++    return "[Protocol] You must answer with at least one real tool call. Call attempt_completion with the final result when done; call AskQuestion only when user input is required. Never end an agent turn with prose alone.";
++  }
++  if (format === "tool-name") {
++    return "[Protocol] Reply with at least one fenced ```tool block in TOOL_NAME/BEGIN_ARG/END_ARG format. To finish, call attempt_completion with the final answer. To ask the user, call AskQuestion. Never end with prose alone.";
++  }
++  return '[Protocol] Reply with at least one fenced ```tool block. Body: {"name":"...","arguments":{...}}. To finish, call attempt_completion with {"result":"..."}; to ask the user, call AskQuestion. Never end an agent turn with prose alone.';
++}
++
++export function buildProtocolCorrection(params: {
++  format?: "native" | "json" | "tool-name";
++  previousOutput?: string;
++  attempt?: number;
++  repeatedAnnouncement?: boolean;
++}): string {
++  const format = params.format ?? "json";
++  const attempt = params.attempt ?? 1;
++  const previous = (params.previousOutput ?? "").trim();
++  const clipped =
++    previous.length > 4000 ? `${previous.slice(0, 4000)}…` : previous;
++  const priorSection = clipped
++    ? `\n\nYour previous response (do not repeat its plan; act on it now):\n<previous_response>\n${clipped}\n</previous_response>`
++    : "";
++  const repeatNote = params.repeatedAnnouncement
++    ? "\nYou already repeated the same non-action response. A prose announcement is not progress. Emit the tool call now."
++    : "";
++  if (attempt >= 2) {
++    const formatHint =
++      format === "native"
++        ? "Call the required tool through the native tool-calling interface."
++        : format === "tool-name"
++          ? "Output ONLY one fenced ```tool block using TOOL_NAME/BEGIN_ARG/END_ARG; nothing before or after it."
++          : 'Output ONLY one fenced ```tool block with a single JSON object {"name":"...","arguments":{...}}; nothing before or after it.';
++    return `[ERROR] You did not use a tool in your previous response! This is protocol attempt ${attempt}. ${formatHint} If the task is complete, call attempt_completion with the final result; if blocked, call AskQuestion. Do not write a plan, explanation, or announcement.${repeatNote}${priorSection}`;
++  }
++  return `[ERROR] You did not use a tool in your previous response! Please retry with a tool use.
++${buildProtocolReminder(format)}
++If the task is complete, call attempt_completion with the final answer. Otherwise execute the next required tool immediately.${repeatNote}${priorSection}`;
++}
++
++export interface ProtocolLoopState {
++  recoveryCount: number;
++  lastAnnouncementHash?: string;
++  repeatedAnnouncements: number;
++  lastToolSignature?: string;
++  repeatedToolCalls: number;
++}
++
++export function createProtocolLoopState(
++  overrides: Partial<ProtocolLoopState> = {},
++): ProtocolLoopState {
++  return {
++    recoveryCount: 0,
++    repeatedAnnouncements: 0,
++    repeatedToolCalls: 0,
++    ...overrides,
++  };
++}
++
++/** Small deterministic hash so identical repeated announcements are detected. */
++export function normalizeAnnouncementHash(text: string): string {
++  const normalized = text
++    .trim()
++    .toLowerCase()
++    .replace(/\s+/g, " ")
++    .replace(/[.!?…]+$/g, "");
++  let hash = 2166136261;
++  for (let i = 0; i < normalized.length; i++) {
++    hash ^= normalized.charCodeAt(i);
++    hash = Math.imul(hash, 16777619);
++  }
++  return `${normalized.length}:${(hash >>> 0).toString(16)}`;
++}
++
++export function recordAnnouncement(
++  state: ProtocolLoopState,
++  text: string,
++): { state: ProtocolLoopState; repeated: boolean; count: number } {
++  const hash = normalizeAnnouncementHash(text);
++  const repeated = !!hash && state.lastAnnouncementHash === hash;
++  const count = repeated
++    ? state.repeatedAnnouncements + 1
++    : hash
++      ? 1
++      : 0;
++  return {
++    repeated,
++    count,
++    state: {
++      ...state,
++      lastAnnouncementHash: hash || undefined,
++      repeatedAnnouncements: count,
++    },
++  };
++}
++
++function canonicalize(value: unknown): unknown {
++  if (Array.isArray(value)) return value.map(canonicalize);
++  if (value && typeof value === "object") {
++    const record = value as Record<string, unknown>;
++    const result: Record<string, unknown> = {};
++    for (const key of Object.keys(record).sort()) {
++      result[key] = canonicalize(record[key]);
++    }
++    return result;
++  }
++  return value;
++}
++
++export function stableToolCallSignature(
++  name: string,
++  args: unknown,
++): string {
++  try {
++    return `${name}:${JSON.stringify(canonicalize(args ?? {}))}`;
++  } catch {
++    return `${name}:${String(args)}`;
++  }
++}
++
++export function recordToolCallLoop(
++  state: ProtocolLoopState,
++  name: string,
++  args: unknown,
++): {
++  state: ProtocolLoopState;
++  count: number;
++  warning?: string;
++  hardStop: boolean;
++} {
++  const signature = stableToolCallSignature(name, args);
++  const count =
++    state.lastToolSignature === signature ? state.repeatedToolCalls + 1 : 1;
++  const warning =
++    count === 3
++      ? `Tool [${name}] has been called ${count} times consecutively with identical arguments. This is not making progress. Please use a different tool or different arguments instead of repeating the same call.`
++      : undefined;
++  return {
++    count,
++    warning,
++    hardStop: count >= 5,
++    state: {
++      ...state,
++      lastToolSignature: signature,
++      repeatedToolCalls: count,
++    },
++  };
++}
++
+ export type AgentStreamTerminalResult =
+   | { kind: "complete" }
+   | { kind: "tool_calls" }
+@@ -93,6 +262,10 @@ export function classifyAgentStreamTerminalResult(params: {
+   invalidToolCall?: boolean;
+   hasToolsAvailable?: boolean;
+   finishReason?: string;
++  /** Strict agent/plan protocol: prose-only output is always a violation. */
++  strictProtocol?: boolean;
++  /** true when an earlier recovery attempt got the same announcement text. */
++  repeatedAnnouncement?: boolean;
+ }): AgentStreamTerminalResult {
+   if (params.aborted) {
+     return { kind: "cancelled" };
+@@ -101,11 +274,20 @@ export function classifyAgentStreamTerminalResult(params: {
+     return { kind: "tool_calls" };
+   }
+ 
++  const strict = params.strictProtocol === true;
++  if (strict && params.hasToolsAvailable === false) {
++    return { kind: "complete" };
++  }
++
+   let reason: AgentStreamRecoveryReason | undefined;
+   if (params.invalidToolCall) {
+     reason = "invalid-tool-call";
+   } else if (!params.visibleOutput.trim()) {
+     reason = params.sawReasoning ? "reasoning-only" : "empty";
++  } else if (strict) {
++    // Never classify a strictly-tool-using turn as complete from prose:
++    // "Je vais créer les fichiers", "Done", etc. are all protocol violations.
++    reason = "protocol-violation";
+   } else {
+     reason = getToolFreeRecoveryReason(
+       params.visibleOutput,
+@@ -116,7 +298,8 @@ export function classifyAgentStreamTerminalResult(params: {
+   const needsTools =
+     reason === "tool-announcement" ||
+     reason === "ambiguous-after-tools" ||
+-    reason === "invalid-tool-call";
++    reason === "invalid-tool-call" ||
++    reason === "protocol-violation";
+   if (needsTools && params.hasToolsAvailable === false) {
+     reason = undefined;
+   }
+@@ -124,7 +307,10 @@ export function classifyAgentStreamTerminalResult(params: {
+   if (!reason) {
+     return { kind: "complete" };
+   }
+-  if (params.recoveryCount >= MAX_AMBIGUOUS_RESPONSE_RECOVERIES) {
++  const maxRecoveries = strict
++    ? MAX_PROTOCOL_RECOVERIES
++    : MAX_AMBIGUOUS_RESPONSE_RECOVERIES;
++  if (params.recoveryCount >= maxRecoveries) {
+     return { kind: "incomplete" };
+   }
+   if (
+@@ -158,6 +344,8 @@ export function recoveryInstruction(
+       return `[System] You stopped after announcing more work. Continue the task now by issuing the next tool call (${formatHint}) or providing the complete final answer.`;
+     case "reasoning-only":
+       return "[System] The previous response was interrupted while reasoning and contained no final answer. Provide your final answer now, concisely, without a long new reasoning pass.";
++    case "protocol-violation":
++      return buildProtocolCorrection({ format, previousOutput: "" });
+     case "empty":
+     default:
+       return "[System] The previous response contained no final answer. Continue useful work or provide the final answer now.";
+diff --git a/core/util/agentStreamRecovery.vitest.ts b/core/util/agentStreamRecovery.vitest.ts
+index 2d71d7335..96f059382 100644
+--- a/core/util/agentStreamRecovery.vitest.ts
++++ b/core/util/agentStreamRecovery.vitest.ts
+@@ -1,10 +1,17 @@
+ import { describe, expect, it } from "vitest";
+ 
+ import {
++  buildProtocolCorrection,
++  buildProtocolReminder,
+   classifyAgentStreamTerminalResult,
++  createProtocolLoopState,
+   getToolFreeRecoveryReason,
++  isAttemptCompletionToolName,
+   isIncompleteFinishReason,
+   looksLikeToolAnnouncement,
++  MAX_PROTOCOL_RECOVERIES,
++  recordAnnouncement,
++  recordToolCallLoop,
+   recoveryInstruction,
+ } from "./agentStreamRecovery";
+ 
+@@ -83,3 +90,107 @@ describe("agentStreamRecovery FR/EN announcements", () => {
+     expect(isIncompleteFinishReason("weird_provider_reason")).toBe(true);
+   });
+ });
++
++describe("strict text tool protocol (arbitrary prose, no regex gating)", () => {
++  it("treats any prose-only response as a violation when tools are available", () => {
++    expect(
++      classifyAgentStreamTerminalResult({
++        visibleOutput: "Tout est prêt, je finalise cela dans un instant.",
++        sawReasoning: false,
++        hasToolCalls: false,
++        hasUsefulToolWork: true,
++        aborted: false,
++        recoveryCount: 0,
++        hasToolsAvailable: true,
++        strictProtocol: true,
++      }),
++    ).toEqual({ kind: "recover", reason: "protocol-violation" });
++
++    expect(
++      classifyAgentStreamTerminalResult({
++        visibleOutput: "Implemented and verified the change.",
++        sawReasoning: false,
++        hasToolCalls: false,
++        hasUsefulToolWork: true,
++        aborted: false,
++        recoveryCount: MAX_PROTOCOL_RECOVERIES,
++        hasToolsAvailable: true,
++        strictProtocol: true,
++      }),
++    ).toEqual({ kind: "incomplete" });
++  });
++
++  it("still accepts a real tool call or chat mode without tools", () => {
++    expect(
++      classifyAgentStreamTerminalResult({
++        visibleOutput: "I'll now use the tool.",
++        sawReasoning: false,
++        hasToolCalls: true,
++        hasUsefulToolWork: false,
++        aborted: false,
++        recoveryCount: 0,
++        hasToolsAvailable: true,
++        strictProtocol: true,
++      }),
++    ).toEqual({ kind: "tool_calls" });
++    expect(
++      classifyAgentStreamTerminalResult({
++        visibleOutput: "Plain chat answer.",
++        sawReasoning: false,
++        hasToolCalls: false,
++        hasUsefulToolWork: false,
++        aborted: false,
++        recoveryCount: 0,
++        hasToolsAvailable: false,
++        strictProtocol: true,
++      }),
++    ).toEqual({ kind: "complete" });
++  });
++
++  it("recognizes the explicit terminal tool name and builds corrections", () => {
++    expect(isAttemptCompletionToolName("attempt_completion")).toBe(true);
++    expect(isAttemptCompletionToolName("AttemptCompletion")).toBe(true);
++    expect(isAttemptCompletionToolName("read_file")).toBe(false);
++
++    const correction = buildProtocolCorrection({
++      format: "json",
++      previousOutput: "Je vais créer les fichiers maintenant.",
++      attempt: 2,
++      repeatedAnnouncement: true,
++    });
++    expect(correction).toContain("You did not use a tool");
++    expect(correction).toContain("attempt_completion");
++    expect(correction).toContain("Je vais créer les fichiers maintenant.");
++    expect(correction).toContain("repeated");
++    expect(buildProtocolReminder("json")).toContain("```tool");
++  });
++
++  it("detects repeated identical announcements and repeated tool calls", () => {
++    let state = createProtocolLoopState();
++    const first = recordAnnouncement(
++      state,
++      "Je vais créer les fichiers de documentation.",
++    );
++    expect(first.repeated).toBe(false);
++    state = first.state;
++    const second = recordAnnouncement(
++      state,
++      "  Je vais créer les fichiers de documentation.  ",
++    );
++    expect(second.repeated).toBe(true);
++
++    let loop = createProtocolLoopState();
++    for (let i = 1; i <= 5; i++) {
++      const result = recordToolCallLoop(loop, "read_file", { filepath: "a" });
++      loop = result.state;
++      expect(result.count).toBe(i);
++      if (i === 3) expect(result.warning).toBeTruthy();
++      if (i < 5) expect(result.hardStop).toBe(false);
++      else expect(result.hardStop).toBe(true);
++    }
++    const different = recordToolCallLoop(loop, "read_file", {
++      filepath: "b",
++    });
++    expect(different.count).toBe(1);
++  });
++});
+diff --git a/core/util/sessionJson.ts b/core/util/sessionJson.ts
+index dce0f1a6f..58c03484c 100644
+--- a/core/util/sessionJson.ts
++++ b/core/util/sessionJson.ts
+@@ -1,34 +1,146 @@
+ import { Worker } from "node:worker_threads";
+ 
+ /**
+- * Large session JSON serialization runs in a worker thread so saving a long
+- * conversation never blocks the VS Code extension host main thread.
+- * Small sessions keep the synchronous fast path (no worker startup cost).
++ * Large session JSON serialization/parsing runs in a reusable Node worker
++ * thread so saving/loading a long conversation never blocks the VS Code
++ * extension host main thread. Small sessions keep the synchronous fast path
++ * (no worker startup cost).
+  */
+ const SMALL_SESSION_ESTIMATE = 150_000;
+ const LARGE_TEXT_THRESHOLD = 400_000;
++const WORKER_IDLE_MS = 3_000;
+ 
+ const WORKER_SOURCE = String.raw`
+-const { parentPort, workerData } = require("node:worker_threads");
+-try {
+-  if (workerData.op === "stringify") {
++const { parentPort } = require("node:worker_threads");
++parentPort.on("message", (message) => {
++  try {
++    if (message.op === "stringify") {
++      parentPort.postMessage({
++        id: message.id,
++        ok: true,
++        result: JSON.stringify(message.value, undefined, 2),
++      });
++    } else if (message.op === "parse") {
++      parentPort.postMessage({
++        id: message.id,
++        ok: true,
++        result: JSON.parse(message.text),
++      });
++    } else {
++      parentPort.postMessage({
++        id: message.id,
++        ok: false,
++        error: "Unknown session JSON worker operation",
++      });
++    }
++  } catch (error) {
+     parentPort.postMessage({
+-      ok: true,
+-      result: JSON.stringify(workerData.value, undefined, 2),
++      id: message.id,
++      ok: false,
++      error: error && error.message ? error.message : String(error),
+     });
+-  } else if (workerData.op === "parse") {
+-    parentPort.postMessage({
+-      ok: true,
+-      result: JSON.parse(workerData.text),
++  }
++});
++`;
++
++interface PendingJsonRequest {
++  resolve: (value: any) => void;
++  reject: (error: Error) => void;
++  timer: ReturnType<typeof setTimeout>;
++}
++
++let jsonWorker: Worker | null = null;
++let jsonWorkerIdleTimer: ReturnType<typeof setTimeout> | null = null;
++let nextRequestId = 1;
++const pendingJsonRequests = new Map<number, PendingJsonRequest>();
++
++function clearIdleTimer() {
++  if (jsonWorkerIdleTimer !== null) {
++    clearTimeout(jsonWorkerIdleTimer);
++    jsonWorkerIdleTimer = null;
++  }
++}
++
++function failAllPending(error: Error) {
++  for (const [id, pending] of pendingJsonRequests) {
++    clearTimeout(pending.timer);
++    pending.reject(error);
++    pendingJsonRequests.delete(id);
++  }
++}
++
++function disposeWorker() {
++  clearIdleTimer();
++  const worker = jsonWorker;
++  jsonWorker = null;
++  if (worker) {
++    void worker.terminate();
++  }
++}
++
++function ensureJsonWorker(): Worker | null {
++  if (jsonWorker) {
++    return jsonWorker;
++  }
++  try {
++    const worker = new Worker(WORKER_SOURCE, { eval: true });
++    worker.unref();
++    worker.on("message", (message: {
++      id: number;
++      ok: boolean;
++      result?: unknown;
++      error?: string;
++    }) => {
++      const pending = pendingJsonRequests.get(message.id);
++      if (!pending) return;
++      pendingJsonRequests.delete(message.id);
++      clearTimeout(pending.timer);
++      if (!message.ok) {
++        pending.reject(
++          new Error(message.error ?? "Session JSON worker failed"),
++        );
++      } else {
++        pending.resolve(message.result);
++      }
+     });
++    const onFailure = (error: Error) => {
++      if (jsonWorker === worker) {
++        disposeWorker();
++      }
++      failAllPending(error);
++    };
++    worker.on("error", (error) =>
++      onFailure(error instanceof Error ? error : new Error(String(error))),
++    );
++    worker.on("exit", (code) => {
++      if (jsonWorker === worker) {
++        disposeWorker();
++      }
++      if (code !== 0) {
++        failAllPending(
++          new Error(`Session JSON worker exited with code ${code}`),
++        );
++      }
++    });
++    jsonWorker = worker;
++    return worker;
++  } catch {
++    return null;
++  }
++}
++
++function scheduleIdleShutdown() {
++  clearIdleTimer();
++  if (pendingJsonRequests.size > 0) return;
++  jsonWorkerIdleTimer = setTimeout(() => {
++    if (pendingJsonRequests.size === 0) {
++      disposeWorker();
++    }
++  }, WORKER_IDLE_MS);
++  if (typeof jsonWorkerIdleTimer === "object" && "unref" in jsonWorkerIdleTimer) {
++    (jsonWorkerIdleTimer as any).unref?.();
+   }
+-} catch (error) {
+-  parentPort.postMessage({
+-    ok: false,
+-    error: error && error.message ? error.message : String(error),
+-  });
+ }
+-`;
+ 
+ function runJsonWorker<T>(
+   op: "stringify" | "parse",
+@@ -36,36 +148,31 @@ function runJsonWorker<T>(
+   timeoutMs = 15_000,
+ ): Promise<T> {
+   return new Promise<T>((resolve, reject) => {
+-    let settled = false;
+-    const worker = new Worker(WORKER_SOURCE, {
+-      eval: true,
+-      workerData: { op, ...payload },
+-    });
++    const worker = ensureJsonWorker();
++    if (!worker) {
++      reject(new Error("Session JSON worker unavailable"));
++      return;
++    }
++    clearIdleTimer();
++    const id = nextRequestId++;
+     const timer = setTimeout(() => {
+-      if (settled) return;
+-      settled = true;
+-      void worker.terminate();
++      if (!pendingJsonRequests.delete(id)) return;
+       reject(new Error(`Session JSON ${op} timed out after ${timeoutMs}ms`));
++      // A stuck worker (pathological payload) is terminated; the next call
++      // starts a fresh one.
++      if (pendingJsonRequests.size === 0) {
++        disposeWorker();
++      }
+     }, timeoutMs);
+-    const finish = (fn: () => void) => {
+-      if (settled) return;
+-      settled = true;
++    pendingJsonRequests.set(id, { resolve, reject, timer });
++    try {
++      worker.postMessage({ id, op, ...payload });
++    } catch (error) {
++      pendingJsonRequests.delete(id);
+       clearTimeout(timer);
+-      void worker.terminate();
+-      fn();
+-    };
+-    worker.on("message", (message: { ok: boolean; result?: T; error?: string }) => {
+-      finish(() => {
+-        if (!message?.ok) reject(new Error(message?.error ?? `Session JSON ${op} failed`));
+-        else resolve(message.result as T);
+-      });
+-    });
+-    worker.on("error", (error) => finish(() => reject(error)));
+-    worker.on("exit", (code) => {
+-      if (code !== 0) {
+-        finish(() => reject(new Error(`Session JSON worker exited with code ${code}`)));
+-      }
+-    });
++      disposeWorker();
++      reject(error instanceof Error ? error : new Error(String(error)));
++    }
+   });
+ }
+ 
+@@ -100,8 +207,10 @@ export async function stringifySessionJson(value: unknown): Promise<string> {
+   try {
+     return await runJsonWorker<string>("stringify", { value });
+   } catch {
+-    // Worker unavailable (bundled/restricted host): preserve data even if slower.
++    // Worker unavailable (restricted host): preserve data even if slower.
+     return JSON.stringify(value, undefined, 2);
++  } finally {
++    scheduleIdleShutdown();
+   }
+ }
+ 
+@@ -113,5 +222,7 @@ export async function parseSessionJson<T = unknown>(text: string): Promise<T> {
+     return await runJsonWorker<T>("parse", { text });
+   } catch {
+     return JSON.parse(text) as T;
++  } finally {
++    scheduleIdleShutdown();
+   }
+ }
+diff --git a/extensions/cli/src/permissions/defaultPolicies.ts b/extensions/cli/src/permissions/defaultPolicies.ts
+index 728eb7c93..d2173a140 100644
+--- a/extensions/cli/src/permissions/defaultPolicies.ts
++++ b/extensions/cli/src/permissions/defaultPolicies.ts
+@@ -16,6 +16,7 @@ export function getDefaultToolPolicies(
+     { tool: "Write", permission: "ask" },
+     { tool: "CheckBackgroundJob", permission: "allow" },
+     { tool: "AskQuestion", permission: "allow" },
++    { tool: "attempt_completion", permission: "allow" },
+     { tool: "Checklist", permission: "allow" },
+     { tool: "Diff", permission: "allow" },
+     { tool: "Skills", permission: "allow" },
+@@ -62,6 +63,7 @@ export const PLAN_MODE_POLICIES: ToolPermissionPolicy[] = [
+   { tool: "Bash", permission: "allow" },
+   { tool: "CheckBackgroundJob", permission: "allow" },
+   { tool: "AskQuestion", permission: "allow" },
++  { tool: "attempt_completion", permission: "allow" },
+   { tool: "Checklist", permission: "allow" },
+   { tool: "Diff", permission: "allow" },
+   { tool: "Exit", permission: "allow" },
+diff --git a/extensions/cli/src/stream/streamChatResponse.autoContinuation.test.ts b/extensions/cli/src/stream/streamChatResponse.autoContinuation.test.ts
+index 01f229228..833ff93e5 100644
+--- a/extensions/cli/src/stream/streamChatResponse.autoContinuation.test.ts
++++ b/extensions/cli/src/stream/streamChatResponse.autoContinuation.test.ts
+@@ -348,6 +348,18 @@ describe("streamChatResponse - auto-continuation after compaction", () => {
+           },
+         },
+       },
++      {
++        type: "function",
++        function: {
++          name: "attempt_completion",
++          description: "Finish the task",
++          parameters: {
++            type: "object",
++            properties: { result: { type: "string" } },
++            required: ["result"],
++          },
++        },
++      },
+     ]);
+     vi.mocked(handleNormalAutoCompaction).mockResolvedValue({
+       chatHistory,
+@@ -368,7 +380,9 @@ describe("streamChatResponse - auto-continuation after compaction", () => {
+           );
+           return;
+         }
+-        yield contentChunk("All tool work is complete.");
++        yield contentChunk(
++          '```tool\n{"name":"attempt_completion","arguments":{"result":"All tool work is complete."}}\n```',
++        );
+       }) as any;
+ 
+     const result = await streamChatResponse(
+diff --git a/extensions/cli/src/stream/streamChatResponse.test.ts b/extensions/cli/src/stream/streamChatResponse.test.ts
+index 8ddaffa90..52805df56 100644
+--- a/extensions/cli/src/stream/streamChatResponse.test.ts
++++ b/extensions/cli/src/stream/streamChatResponse.test.ts
+@@ -231,6 +231,53 @@ describe("processStreamingResponse - content preservation", () => {
+     expect(result.terminalResult).toEqual({ kind: "tool_calls" });
+   });
+ 
++  it("strictly recovers prose-only text responses even without announcement keywords", async () => {
++    const calls: any[] = [];
++    mockLlmApi.chatCompletionStream = vi
++      .fn()
++      .mockImplementation(async function* (params: any) {
++        calls.push(params);
++        if (calls.length === 1) {
++          yield contentChunk("Tout est prêt, je finalise cela tranquillement.");
++          return;
++        }
++        yield contentChunk(
++          '```tool\n{"name":"attempt_completion","arguments":{"result":"Terminé et vérifié."}}\n```',
++        );
++      }) as any;
++
++    const result = await processStreamingResponse({
++      chatHistory,
++      model: mockModel,
++      llmApi: mockLlmApi,
++      abortController: mockAbortController,
++      systemMessage: "You are an agent with tools.",
++      toolMode: "text",
++      tools: [
++        {
++          type: "function",
++          function: {
++            name: "attempt_completion",
++            description: "Finish the task",
++            parameters: {
++              type: "object",
++              properties: { result: { type: "string" } },
++              required: ["result"],
++            },
++          },
++        },
++      ],
++    });
++
++    expect(calls.length).toBe(2);
++    expect(result.toolCalls).toHaveLength(1);
++    expect(result.toolCalls[0].name).toBe("attempt_completion");
++    expect(result.toolCalls[0].arguments).toEqual({
++      result: "Terminé et vérifié.",
++    });
++    expect(result.terminalResult).toEqual({ kind: "tool_calls" });
++  });
++
+   it("fail-closes malformed text tool blocks", async () => {
+     chunks = [
+       contentChunk('```tool\n{"name":"Read","arguments":}\n```'),
+diff --git a/extensions/cli/src/stream/streamChatResponse.ts b/extensions/cli/src/stream/streamChatResponse.ts
+index 2e5881d67..4d9b7fa9d 100644
+--- a/extensions/cli/src/stream/streamChatResponse.ts
++++ b/extensions/cli/src/stream/streamChatResponse.ts
+@@ -2,11 +2,22 @@ import { ModelConfig } from "@continuedev/config-yaml";
+ import { BaseLlmApi } from "@continuedev/openai-adapters";
+ import type { ChatHistoryItem } from "core/index.js";
+ import {
++  buildProtocolCorrection,
++  buildProtocolReminder,
++  createProtocolLoopState,
+   getToolFreeRecoveryReason,
++  isAttemptCompletionToolName,
++  MAX_PROTOCOL_RECOVERIES,
++  PROTOCOL_STALLED_MESSAGE,
++  recordAnnouncement,
++  recordToolCallLoop,
+   AgentStreamRecoveryReason,
+ } from "core/util/agentStreamRecovery.js";
+ import { ReasoningMode } from "core/llm/reasoningMode.js";
+-import { convertFromUnifiedHistoryWithSystemMessage } from "core/util/messageConversion.js";
++import {
++  convertFromUnifiedHistoryWithSystemMessage,
++  createHistoryItem,
++} from "core/util/messageConversion.js";
+ import * as dotenv from "dotenv";
+ import type {
+   ChatCompletionMessageParam,
+@@ -295,6 +306,12 @@ export async function processStreamingResponse(
+           : undefined,
+     },
+   ) as ChatCompletionMessageParam[];
++  if (allowTools && toolMode === "text" && (tools?.length ?? 0) > 0) {
++    openaiChatHistory.push({
++      role: "user",
++      content: buildProtocolReminder("json"),
++    });
++  }
+   const requestStartTime = Date.now();
+ 
+   // Consume the stream with mid-stream resilience (retry + continuation +
+@@ -351,9 +368,12 @@ export async function processStreamingResponse(
+   let recoveryReason: AgentStreamRecoveryReason | undefined;
+   let invalidToolMessage: string | undefined;
+   let recoveryCount = streamResult.recoveryCount;
++  let protocolRecoveryCount = 0;
++  let protocolState = createProtocolLoopState();
+   let reasoning = streamResult.reasoning ?? "";
++  const strictTools = allowTools && (tools?.length ?? 0) > 0;
+ 
+-  while (validToolCalls.length === 0 && allowTools && tools?.length) {
++  while (validToolCalls.length === 0 && strictTools) {
+     recoveryReason = undefined;
+     invalidToolMessage = undefined;
+     if (toolMode === "text") {
+@@ -373,27 +393,39 @@ export async function processStreamingResponse(
+       }
+     }
+ 
+-    recoveryReason ??= getToolFreeRecoveryReason(
+-      aiResponse,
+-      hasUsefulToolWork,
+-    );
+-    if (!recoveryReason || recoveryCount >= MAX_AMBIGUOUS_RESPONSE_RECOVERIES) {
++    // Strict protocol: in agent/plan mode with tools available, NO prose-only
++    // response is ever accepted as a completed turn. Only tool calls (work
++    // tools, AskQuestion or attempt_completion) may end a turn.
++    const announcement = recordAnnouncement(protocolState, aiResponse);
++    protocolState = announcement.state;
++    recoveryReason ??= "protocol-violation";
++    if (protocolRecoveryCount >= MAX_PROTOCOL_RECOVERIES) {
+       break;
+     }
+ 
+-    recoveryCount++;
++    protocolRecoveryCount++;
++    recoveryReason = invalidToolMessage
++      ? "invalid-tool-call"
++      : recoveryReason;
++    const format = toolMode === "text" ? "json" : "native";
++    const correction =
++      recoveryReason === "invalid-tool-call"
++        ? `[ERROR] The previous text tool call was not executed because it was invalid: ${invalidToolMessage}. ${buildProtocolCorrection({
++            format,
++            previousOutput: aiResponse,
++            attempt: protocolRecoveryCount,
++            repeatedAnnouncement: announcement.repeated,
++          })}`
++        : buildProtocolCorrection({
++            format,
++            previousOutput: aiResponse,
++            attempt: protocolRecoveryCount,
++            repeatedAnnouncement: announcement.repeated,
++          });
+     const nudgeMessages: ChatCompletionMessageParam[] = [
+       ...openaiChatHistory,
+       { role: "assistant", content: aiResponse },
+-      {
+-        role: "user",
+-        content:
+-          recoveryReason === "invalid-tool-call"
+-            ? `The previous text tool call was not executed because it was invalid: ${invalidToolMessage}. Re-emit the call with valid JSON, all required arguments, and the declared text-tool framing. Do not execute or describe a different action.`
+-            : toolMode === "text"
+-              ? "Do not announce the next action. If useful work remains, execute the required available tool now using the text tool protocol. If the task is complete, provide the final result. Do not repeat work already completed."
+-              : "Do not announce the next action. If useful work remains, execute the required available tool now. If the task is complete, provide the final result. Do not repeat work already completed.",
+-      },
++      { role: "user", content: correction },
+     ];
+     const recoveryResult = await consumeStreamWithResilience({
+       llmApi,
+@@ -429,6 +461,10 @@ export async function processStreamingResponse(
+ 
+   // Always preserve the content - it should be displayed regardless of tool calls
+   const finalContent = aiResponse;
++  const strictIncomplete =
++    strictTools &&
++    validToolCalls.length === 0 &&
++    protocolRecoveryCount >= MAX_PROTOCOL_RECOVERIES;
+ 
+   return {
+     content: aiResponse,
+@@ -439,9 +475,12 @@ export async function processStreamingResponse(
+     terminalResult:
+       validToolCalls.length > 0
+         ? { kind: "tool_calls" }
+-        : recoveryReason && recoveryCount >= MAX_AMBIGUOUS_RESPONSE_RECOVERIES
++        : strictIncomplete
+           ? { kind: "incomplete" }
+-          : { kind: "complete" },
++          : recoveryReason &&
++              recoveryCount >= MAX_AMBIGUOUS_RESPONSE_RECOVERIES
++            ? { kind: "incomplete" }
++            : { kind: "complete" },
+     reasoning,
+     reasoningDetails: streamResult.reasoningDetails,
+     aborted: false,
+@@ -626,6 +665,14 @@ export async function streamChatResponse(
+       lastToolSignature = signature;
+       // Only consecutive repeats count: reading the same file again after an
+       // edit is legitimate and must not be mistaken for a loop.
++      if (consecutiveRepeatedCalls === 3) {
++        const warning = `Tool [${toolCalls.map((call) => call.name).join(", ")}] has been called 3 times consecutively with identical arguments. This is not making progress. Use a different tool or different arguments.`;
++        logger.warn(warning);
++        callbacks?.onSystemMessage?.(warning);
++        if (services.chatHistory?.isReady()) {
++          services.chatHistory.addSystemMessage(warning);
++        }
++      }
+       if (consecutiveRepeatedCalls >= 5) {
+         const repeatedMessage =
+           `Stopped because the same tool call was repeated 5 times in a row: ` +
+@@ -646,6 +693,37 @@ export async function streamChatResponse(
+       return finalResponse || content || fullResponse;
+     }
+ 
++    // Terminal protocol tool: attempt_completion ends the task explicitly.
++    const completionCall = toolCalls.find((call) =>
++      isAttemptCompletionToolName(call.name),
++    );
++    if (completionCall) {
++      const resultArg = completionCall.arguments?.result;
++      const finalText =
++        typeof resultArg === "string" && resultArg.trim()
++          ? resultArg
++          : content;
++      const chatHistorySvc = services.chatHistory;
++      if (
++        typeof chatHistorySvc?.isReady === "function" &&
++        chatHistorySvc.isReady() &&
++        typeof chatHistorySvc.addAssistantMessage === "function"
++      ) {
++        chatHistorySvc.addAssistantMessage(finalText, undefined, usage);
++      } else {
++        chatHistory.push(
++          createHistoryItem({
++            role: "assistant",
++            content: finalText,
++          } as any),
++        );
++      }
++      fullResponse += finalText;
++      finalResponse = finalText;
++      handleContentDisplay(finalText, callbacks, isHeadless);
++      return finalResponse;
++    }
++
+     fullResponse += content;
+ 
+     // Update final response based on mode
+@@ -751,8 +829,7 @@ export async function streamChatResponse(
+     // Check if we should continue (skip break if auto-continuing after compaction)
+     if (!shouldContinue && !shouldAutoContinue) {
+       if (terminalResult.kind === "incomplete") {
+-        const incompleteMessage =
+-          "The model stopped with ambiguous or invalid output after the recovery limit. Review the last response and continue explicitly.";
++        const incompleteMessage = PROTOCOL_STALLED_MESSAGE;
+         callbacks?.onSystemMessage?.(incompleteMessage);
+         if (isHeadless) {
+           throw new Error(incompleteMessage);
+diff --git a/extensions/cli/src/stream/streamResilience.ts b/extensions/cli/src/stream/streamResilience.ts
+index 2533fecc7..1a83c6cb2 100644
+--- a/extensions/cli/src/stream/streamResilience.ts
++++ b/extensions/cli/src/stream/streamResilience.ts
+@@ -24,7 +24,10 @@ import {
+   ReasoningMode,
+ } from "core/llm/reasoningMode.js";
+ 
+-import { isIncompleteFinishReason } from "core/util/agentStreamRecovery.js";
++import {
++  buildProtocolCorrection,
++  isIncompleteFinishReason,
++} from "core/util/agentStreamRecovery.js";
+ import { ToolMode } from "../permissions/types.js";
+ import { telemetryService } from "../telemetry/telemetryService.js";
+ import { ToolCall } from "../tools/index.js";
+@@ -176,17 +179,24 @@ export function buildAttemptMessages(
+   attempt: number,
+   aiResponse: string,
+   sawThinking: boolean,
++  protocolFormat?: "native" | "json",
+ ): { messages: ChatCompletionMessageParam[]; resetDisplay: boolean } {
+   if (attempt === 0) {
+     return { messages: baseMessages, resetDisplay: false };
+   }
+ 
+   const thinkingOnly = sawThinking && !aiResponse.trim();
+-  const nudge = thinkingOnly
+-    ? "[System] The previous response was interrupted while reasoning and contained no final answer. Provide your final answer now, concisely."
+-    : !aiResponse.trim()
+-      ? "[System] The previous response contained no final answer. Continue useful work or provide the final answer now."
+-      : "[System] The previous response was interrupted mid-answer. Continue exactly where it stopped, without repeating what was already written.";
++  const nudge = protocolFormat
++    ? buildProtocolCorrection({
++        format: protocolFormat,
++        previousOutput: aiResponse,
++        attempt: 1,
++      })
++    : thinkingOnly
++      ? "[System] The previous response was interrupted while reasoning and contained no final answer. Provide your final answer now, concisely."
++      : !aiResponse.trim()
++        ? "[System] The previous response contained no final answer. Continue useful work or provide the final answer now."
++        : "[System] The previous response was interrupted mid-answer. Continue exactly where it stopped, without repeating what was already written.";
+ 
+   let messages: ChatCompletionMessageParam[];
+   if (aiResponse.trim() && attempt === 1) {
+@@ -620,6 +630,11 @@ export async function consumeStreamWithResilience(
+         attempt,
+         state.aiResponse,
+         state.sawThinking,
++        tools && tools.length > 0
++          ? toolMode === "text"
++            ? "json"
++            : "native"
++          : undefined,
+       );
+       if (resetDisplay) {
+         callbacks?.onStreamReset?.();
+diff --git a/extensions/cli/src/systemMessage.ts b/extensions/cli/src/systemMessage.ts
+index 164cd27bd..2851e924d 100644
+--- a/extensions/cli/src/systemMessage.ts
++++ b/extensions/cli/src/systemMessage.ts
+@@ -61,7 +61,7 @@ function getBaseSystemMessage(mode: PermissionMode): string {
+     "1. IMPORTANT: You should be concise, direct, and to the point, since your responses will be displayed on a command line interface.",
+     "2. When relevant, share file names and code snippets relevant to the query",
+     "3. When an available tool is the correct next action, execute it immediately. Do not announce that you are going to read, search, analyze, inspect, edit, or run a tool before issuing the call.",
+-    "4. Do not narrate planned tool actions or repeat them in prose. Use text for clarification, concise results, or the final answer.",
++    "4. MANDATORY: every response MUST contain a real tool call. Never end a turn with prose or an announcement alone. When the task is complete, call attempt_completion with the complete final answer in its result argument. When you need user input, call AskQuestion. Use prose only alongside a tool call (concise results/narration).",
+     "5. Do not repeat the same tool call with the same arguments when it produces no new information.",
+     "6. To change the persistent working directory, use the ChangeDirectory tool. A \`cd\` inside Bash only affects that single command.",
+     ...(canEdit
+diff --git a/extensions/cli/src/tools/allBuiltIns.ts b/extensions/cli/src/tools/allBuiltIns.ts
+index 96713fb6a..664c3fe71 100644
+--- a/extensions/cli/src/tools/allBuiltIns.ts
++++ b/extensions/cli/src/tools/allBuiltIns.ts
+@@ -1,6 +1,7 @@
+ import { SUBAGENT_TOOL_META } from "../subagent/index.js";
+ 
+ import { askQuestionTool } from "./askQuestion.js";
++import { attemptCompletionTool } from "./attemptCompletion.js";
+ import { editTool } from "./edit.js";
+ import { exitTool } from "./exit.js";
+ import { applyPatchTool } from "./applyPatch.js";
+@@ -36,6 +37,7 @@ import { writeFileTool } from "./writeFile.js";
+ // putting in here for circular import issue
+ export const ALL_BUILT_IN_TOOLS = [
+   askQuestionTool,
++  attemptCompletionTool,
+   editTool,
+   exitTool,
+   applyPatchTool,
+diff --git a/extensions/cli/src/tools/attemptCompletion.ts b/extensions/cli/src/tools/attemptCompletion.ts
+new file mode 100644
+index 000000000..023af79d2
+--- /dev/null
++++ b/extensions/cli/src/tools/attemptCompletion.ts
+@@ -0,0 +1,29 @@
++import { Tool } from "./types.js";
++
++/**
++ * Terminal tool for the CLI agent loop. The actual stop/display action is
++ * handled by the agent runner; this definition exposes the schema in text
++ * and native tool modes.
++ */
++export const attemptCompletionTool: Tool = {
++  name: "attempt_completion",
++  displayName: "Attempt Completion",
++  description:
++    "Finish the current task and deliver the final answer to the user. Call this tool ONLY when the requested work is actually complete. Put the complete final answer in the `result` argument. Never end an agent turn with prose alone.",
++  parameters: {
++    type: "object",
++    required: ["result"],
++    properties: {
++      result: {
++        type: "string",
++        description:
++          "The complete final answer / result for the user. Do not leave the answer only in prose outside the tool call.",
++      },
++    },
++  },
++  readonly: true,
++  isBuiltIn: true,
++  run: async (args: { result?: string }): Promise<string> => {
++    return typeof args?.result === "string" ? args.result : "";
++  },
++};
+diff --git a/extensions/cli/src/tools/builtInToolNames.ts b/extensions/cli/src/tools/builtInToolNames.ts
+index 11b185989..af6f84795 100644
+--- a/extensions/cli/src/tools/builtInToolNames.ts
++++ b/extensions/cli/src/tools/builtInToolNames.ts
+@@ -6,6 +6,7 @@
+  * When adding a new built-in tool, update both this list and ALL_BUILT_IN_TOOLS in allBuiltIns.ts.
+  */
+ export const BUILT_IN_TOOL_NAMES = [
++  "attempt_completion",
+   "AskQuestion",
+   "Edit",
+   "Exit",
+diff --git a/extensions/cli/src/tools/index.tsx b/extensions/cli/src/tools/index.tsx
+index 5370edf55..ffed8433d 100644
+--- a/extensions/cli/src/tools/index.tsx
++++ b/extensions/cli/src/tools/index.tsx
+@@ -19,6 +19,7 @@ import { logger } from "../util/logger.js";
+ 
+ import { ALL_BUILT_IN_TOOLS } from "./allBuiltIns.js";
+ import { askQuestionTool } from "./askQuestion.js";
++import { attemptCompletionTool } from "./attemptCompletion.js";
+ import { checkBackgroundJobTool } from "./checkBackgroundJob.js";
+ import { editTool } from "./edit.js";
+ import { exitTool } from "./exit.js";
+@@ -104,6 +105,7 @@ const BASE_BUILTIN_TOOLS: Tool[] = [
+   writeChecklistTool,
+   checkBackgroundJobTool,
+   askQuestionTool,
++  attemptCompletionTool,
+ ];
+ 
+ const BUILTIN_SEARCH_TOOLS: Tool[] = [searchCodeTool];
+diff --git a/extensions/cli/src/tools/textToolMode.ts b/extensions/cli/src/tools/textToolMode.ts
+index 9ef6bb32e..c2d0b7598 100644
+--- a/extensions/cli/src/tools/textToolMode.ts
++++ b/extensions/cli/src/tools/textToolMode.ts
+@@ -256,6 +256,11 @@ ${buildToolCallExample(tool)}
+       "- When you need a clarification, a preference or a decision from the user, call `AskQuestion`. Do not write a question as prose and end the turn: `AskQuestion` is how you get an interactive answer. Keep the question short and provide concise options (use an empty options array for free-form input).",
+     );
+   }
++  if (available.has("attempt_completion")) {
++    selectionRules.push(
++      "- When the task is complete, call `attempt_completion` with the complete final answer in `result`. Never end a turn with prose alone.",
++    );
++  }
+   if (selectionRules.length === 0) {
+     selectionRules.push("- Use only the tools listed in this message.");
+   }
+@@ -289,14 +294,20 @@ ${selectionRules.join("\n")}
+ - Do not put tool calls inside other code blocks or XML tags.
+ - Execute the tool call immediately. Do not write "I will read...", "I will
+   search...", "Je vais..." or similar narration before the block.
+-- Use prose only for clarification, completed results, or the final answer.
++- MANDATORY: every response MUST contain at least one tool block. Never end a
++  turn with prose or an announcement alone.
++- To finish the task and give the final answer, call \`attempt_completion\`
++  with the complete final answer in its \`result\` argument.
++- To ask the user a clarification, call \`AskQuestion\` instead of prose.
++- Use prose only alongside a real tool block (concise narration/results).
+ - If a tool result starts with \`Tool call rejected\` or \`Invalid arguments\`,
+   read the required schema, fix the arguments, and call the tool again. Never
+   repeat the same invalid call.
+ - Do not repeat the same call with the same arguments unless the result may
+   have changed.
+-- After each call you receive the result and can continue. If no tool is
+-  needed, answer normally without a "${TEXT_TOOL_FENCE}" block.
++- After each call you receive the result and can continue. If no more work is
++  needed, call \`attempt_completion\` with the final result (never answer in
++  prose without a "${TEXT_TOOL_FENCE}" block).
+ 
+ ## Available tools
+ 
+diff --git a/gui/src/components/StyledMarkdownPreview/StepContainerPreToolbar/index.tsx b/gui/src/components/StyledMarkdownPreview/StepContainerPreToolbar/index.tsx
+index 50a6f8939..9f11c1f15 100644
+--- a/gui/src/components/StyledMarkdownPreview/StepContainerPreToolbar/index.tsx
++++ b/gui/src/components/StyledMarkdownPreview/StepContainerPreToolbar/index.tsx
+@@ -24,6 +24,7 @@ import { CreateFileButton } from "./CreateFileButton";
+ import { FileInfo } from "./FileInfo";
+ import { InsertButton } from "./InsertButton";
+ import { RunInTerminalButton } from "./RunInTerminalButton";
++import { usePersistentDisclosure } from "../../../pages/gui/usePersistentDisclosure";
+ 
+ export interface StepContainerPreToolbarProps {
+   showToolCallStatusIcon?: boolean;
+@@ -61,7 +62,10 @@ export function StepContainerPreToolbar({
+   const ideMessenger = useContext(IdeMessengerContext);
+   const dispatch = useAppDispatch();
+   const history = useAppSelector((state) => state.session.history);
+-  const [isExpanded, setIsExpanded] = useState(expanded ?? true);
++  const [isExpanded, setIsExpanded] = usePersistentDisclosure(
++    `codeblock:${itemIndex ?? "main"}:${codeBlockIndex}:${relativeFilepath ?? ""}`,
++    expanded ?? true,
++  );
+ 
+   const [relativeFilepathUri, setRelativeFilepathUri] = useState<string | null>(
+     null,
+diff --git a/gui/src/components/mainInput/TipTapEditor/TipTapEditor.tsx b/gui/src/components/mainInput/TipTapEditor/TipTapEditor.tsx
+index 1746f586b..6ebd0baee 100644
+--- a/gui/src/components/mainInput/TipTapEditor/TipTapEditor.tsx
++++ b/gui/src/components/mainInput/TipTapEditor/TipTapEditor.tsx
+@@ -266,7 +266,7 @@ function TipTapEditorInner(props: TipTapEditorProps) {
+     >
+       <div className="px-2.5 pb-1 pt-2">
+         <EditorContent
+-          className={`scroll-container min-w-0 max-w-full overflow-x-hidden overflow-y-scroll ${props.isMainInput ? "max-h-[70vh]" : ""}`}
++          className={`scroll-container no-scrollbar min-w-0 max-w-full overflow-x-hidden overflow-y-scroll ${props.isMainInput ? "max-h-[70vh]" : ""}`}
+           spellCheck={false}
+           editor={editor}
+           onClick={(event) => {
+diff --git a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx b/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
+index 7f003ffc6..171db5732 100644
+--- a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
++++ b/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
+@@ -7,6 +7,7 @@ import styled from "styled-components";
+ 
+ import { AnimatedEllipsis } from "../../AnimatedEllipsis";
+ import { useStickToBottom } from "../../../pages/gui/useStickToBottom";
++import { usePersistentDisclosure } from "../../../pages/gui/usePersistentDisclosure";
+ import StyledMarkdownPreview from "../../StyledMarkdownPreview";
+ import { Button } from "../../ui";
+ 
+@@ -34,23 +35,27 @@ function ThinkingBlockPeek({
+   inProgress,
+   tokens,
+ }: ThinkingBlockPeekProps) {
+-  const [open, setOpen] = useState(false);
++  const [open, setOpen] = usePersistentDisclosure(
++    `thinking:${index}:${content.slice(0, 64)}`,
++    false,
++  );
++  const effectiveOpen = open || Boolean(inProgress);
+   const [startTime, setStartTime] = useState<number | null>(null);
+   const [elapsedTime, setElapsedTime] = useState<string>("");
+   const scrollRef = useRef<HTMLDivElement>(null);
+   const contentRef = useRef<HTMLDivElement>(null);
+   const { scrollToBottom } = useStickToBottom(scrollRef, {
+     contentRef,
+-    resetKey: `${open}:${inProgress ? "streaming" : "done"}`,
++    resetKey: `${effectiveOpen}:${inProgress ? "streaming" : "done"}`,
+     threshold: 24,
+-    enabled: open,
++    enabled: effectiveOpen,
+   });
+ 
+   useEffect(() => {
+-    if (open && inProgress) {
++    if (effectiveOpen && inProgress) {
+       scrollToBottom();
+     }
+-  }, [content, inProgress, open, scrollToBottom]);
++  }, [content, inProgress, effectiveOpen, scrollToBottom]);
+ 
+   const duplicateRedactedThinkingBlock =
+     prevItem &&
+@@ -76,11 +81,11 @@ function ThinkingBlockPeek({
+         <div>
+           <Button
+             variant="outline"
+-            className={`text-description flex-0 border-border m-0 ${open ? "mb-2" : "mb-0"} flex min-w-0 cursor-pointer flex-row items-center gap-1.5 rounded-full border-[0.5px] border-solid px-3 text-xs transition-colors duration-200 ease-in-out hover:brightness-125`}
++            className={`text-description flex-0 border-border m-0 ${effectiveOpen ? "mb-2" : "mb-0"} flex min-w-0 cursor-pointer flex-row items-center gap-1.5 rounded-full border-[0.5px] border-solid px-3 text-xs transition-colors duration-200 ease-in-out hover:brightness-125`}
+             data-testid="thinking-block-peek"
+-            aria-expanded={open}
++            aria-expanded={effectiveOpen}
+             aria-controls={`thinking-block-content-${index}`}
+-            onClick={() => setOpen(!open)}
++            onClick={() => setOpen(!effectiveOpen)}
+           >
+             {inProgress ? (
+               <span>
+@@ -94,7 +99,7 @@ function ThinkingBlockPeek({
+               (elapsedTime ? ` for ${elapsedTime}` : "") +
+               (tokens ? ` (${tokens} tokens)` : "")
+             )}
+-            {open ? (
++            {effectiveOpen ? (
+               <ChevronUpIcon className="h-3 w-3" />
+             ) : (
+               <ChevronDownIcon className="h-3 w-3" />
+@@ -104,8 +109,8 @@ function ThinkingBlockPeek({
+         <div
+           id={`thinking-block-content-${index}`}
+           ref={scrollRef}
+-          className={`overscroll-contain overflow-y-auto transition-opacity duration-200 ${
+-            open ? "max-h-[50vh] opacity-100" : "max-h-0 opacity-0"
++          className={`no-scrollbar overscroll-contain overflow-y-auto transition-opacity duration-200 ${
++            effectiveOpen ? "max-h-[150px] opacity-100" : "max-h-0 opacity-0"
+           }`}
+         >
+           <div ref={contentRef}>
+diff --git a/gui/src/index.css b/gui/src/index.css
+index fce97497e..325d84311 100644
+--- a/gui/src/index.css
++++ b/gui/src/index.css
+@@ -81,6 +81,50 @@ body {
+   scrollbar-width: none; /* Firefox */
+ }
+ 
++/* Cline/VS Code native overlay scrollbar: transparent until hover/focus. */
++.scrollable {
++  overflow-anchor: none;
++}
++
++.scrollable::-webkit-scrollbar {
++  width: 10px;
++  height: 10px;
++}
++
++.scrollable::-webkit-scrollbar-track,
++.scrollable::-webkit-scrollbar-corner {
++  background: transparent;
++}
++
++.scrollable::-webkit-scrollbar-thumb {
++  background-color: transparent;
++  border-radius: 8px;
++  border: 2px solid transparent;
++  background-clip: content-box;
++}
++
++.scrollable:hover::-webkit-scrollbar-thumb,
++.scrollable:focus-within::-webkit-scrollbar-thumb {
++  background-color: var(
++    --vscode-scrollbarSlider-background,
++    rgba(121, 121, 121, 0.4)
++  );
++}
++
++.scrollable::-webkit-scrollbar-thumb:hover {
++  background-color: var(
++    --vscode-scrollbarSlider-hoverBackground,
++    rgba(100, 100, 100, 0.7)
++  );
++}
++
++.scrollable::-webkit-scrollbar-thumb:active {
++  background-color: var(
++    --vscode-scrollbarSlider-activeBackground,
++    rgba(191, 191, 191, 0.4)
++  );
++}
++
+ .truncate-start {
+   display: inline-block;
+   vertical-align: middle;
+diff --git a/gui/src/pages/gui/Chat.tsx b/gui/src/pages/gui/Chat.tsx
+index 88e876a2a..54b3823c3 100644
+--- a/gui/src/pages/gui/Chat.tsx
++++ b/gui/src/pages/gui/Chat.tsx
+@@ -56,7 +56,11 @@ import { cancelStream } from "../../redux/thunks/cancelStream";
+ import { getLocalStorage, setLocalStorage } from "../../util/localStorage";
+ import { EmptyChatBody } from "./EmptyChatBody";
+ import { ExploreDialogWatcher } from "./ExploreDialogWatcher";
+-import { VirtualizedHistory } from "./VirtualizedHistory";
++import {
++  VirtualizedHistory,
++  type VirtualizedHistoryHandle,
++} from "./VirtualizedHistory";
++import { clearDisclosureState } from "./usePersistentDisclosure";
+ 
+ // Helper function to find the index of the latest conversation summary
+ function findLatestSummaryIndex(history: ChatHistoryItem[]): number {
+@@ -116,7 +120,20 @@ export function Chat() {
+   const [stepsOpen] = useState<(boolean | undefined)[]>([]);
+   const mainTextInputRef = useRef<HTMLInputElement>(null);
+   const stepsDivRef = useRef<HTMLDivElement>(null);
++  const virtualizedHistoryRef = useRef<VirtualizedHistoryHandle>(null);
+   const tabsRef = useRef<HTMLDivElement>(null);
++  const sessionId = useAppSelector((state) => state.session.id);
++  const [visibleRange, setVisibleRange] = useState({ first: 0, last: 0 });
++  const handleVisibleRangeChange = useCallback(
++    (first: number, last: number) => {
++      setVisibleRange((prev) =>
++        prev.first === first && prev.last === last
++          ? prev
++          : { first, last },
++      );
++    },
++    [],
++  );
+   const history = useAppSelector((state) => state.session.history);
+   const conversationHistory = useMemo(
+     () => history.filter((item) => item.message.role !== "system"),
+@@ -142,6 +159,9 @@ export function Chat() {
+   const showChatScrollbar = useAppSelector(
+     (state) => state.config.config.ui?.showChatScrollbar,
+   );
++  const pendingProtocolRecovery = useAppSelector(
++    (state) => state.session.pendingProtocolRecovery,
++  );
+   const codeToEdit = useAppSelector((state) => state.editModeState.codeToEdit);
+   const isInEdit = useAppSelector((store) => store.session.isInEdit);
+ 
+@@ -153,6 +173,10 @@ export function Chat() {
+     return isJetBrains();
+   }, []);
+ 
++  useEffect(() => {
++    clearDisclosureState();
++  }, [sessionId]);
++
+   useEffect(() => {
+     // Cmd + Backspace to delete current step
+     const listener = (e: KeyboardEvent) => {
+@@ -445,6 +469,17 @@ export function Chat() {
+   );
+ 
+   const showScrollbar = showChatScrollbar ?? window.innerHeight > 5000;
++  const conversationLastUserIndex = useMemo(() => {
++    for (let i = conversationHistory.length - 1; i >= 0; i--) {
++      if (conversationHistory[i].message.role === "user") return i;
++    }
++    return -1;
++  }, [conversationHistory]);
++  const stickyUserMessage =
++    conversationLastUserIndex >= 0 &&
++    visibleRange.first > conversationLastUserIndex
++      ? conversationHistory[conversationLastUserIndex]
++      : null;
+ 
+   return (
+     <>
+@@ -453,10 +488,45 @@ export function Chat() {
+ 
+       <StepsDiv
+         ref={stepsDivRef}
+-        className={`pt-[8px] ${showScrollbar ? "thin-scrollbar" : "no-scrollbar"} ${history.length > 0 ? "overscroll-contain min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-scroll" : "min-w-0 shrink-0 overflow-x-hidden"}`}
++        style={{ overflowAnchor: "none" }}
++        className={`pt-[8px] ${showScrollbar ? "scrollable" : "no-scrollbar"} ${history.length > 0 ? "overscroll-contain min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-scroll" : "min-w-0 shrink-0 overflow-x-hidden"}`}
+       >
++        {stickyUserMessage && (
++          <div className="pointer-events-none sticky top-0 z-30 h-0">
++            <div
++              role="button"
++              tabIndex={0}
++              title="Click to scroll to your message"
++              aria-label="Scroll to your message"
++              onClick={() =>
++                virtualizedHistoryRef.current?.scrollToMessage(
++                  stickyUserMessage.message.id,
++                )
++              }
++              onKeyDown={(event) => {
++                if (event.key === "Enter" || event.key === " ") {
++                  event.preventDefault();
++                  virtualizedHistoryRef.current?.scrollToMessage(
++                    stickyUserMessage.message.id,
++                  );
++                }
++              }}
++              className="pointer-events-auto mx-2 mt-1 flex cursor-pointer items-center rounded px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-sm hover:brightness-110"
++              style={{
++                backgroundColor: "var(--vscode-badge-background)",
++                color: "var(--vscode-badge-foreground)",
++              }}
++            >
++              <span className="min-w-0 flex-1 truncate">
++                {renderChatMessage(stickyUserMessage.message)}
++              </span>
++            </div>
++          </div>
++        )}
+         <VirtualizedHistory
++          ref={virtualizedHistoryRef}
+           scrollRef={stepsDivRef}
++          onVisibleRangeChange={handleVisibleRangeChange}
+           header={
+             <>
+               <DeprecationBanner dismissable={true} />
+@@ -469,6 +539,12 @@ export function Chat() {
+         />
+       </StepsDiv>
+       <div className={"relative min-w-0 shrink-0"}>
++        {pendingProtocolRecovery && (
++          <div className="mx-2 mt-1 rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs text-description">
++            Réponse incomplète : le modèle n'a pas émis d'appel d'outil. Tapez
++            « continue » pour reprendre l'action en cours.
++          </div>
++        )}
+         <ContinueInputBox
+           isMainInput
+           isLastUserInput={false}
+diff --git a/gui/src/pages/gui/ToolCallDiv/SimpleToolCallUI.tsx b/gui/src/pages/gui/ToolCallDiv/SimpleToolCallUI.tsx
+index d875af8f0..1ad9fc52d 100644
+--- a/gui/src/pages/gui/ToolCallDiv/SimpleToolCallUI.tsx
++++ b/gui/src/pages/gui/ToolCallDiv/SimpleToolCallUI.tsx
+@@ -1,11 +1,12 @@
+ import { Tool, ToolCallState } from "core";
+-import { ComponentType, useContext, useMemo, useState } from "react";
++import { ComponentType, useContext, useMemo } from "react";
+ import {
+   ContextItemsPeekItem,
+   openContextItem,
+ } from "../../../components/mainInput/belowMainInput/ContextItemsPeek";
+ import { IdeMessengerContext } from "../../../context/IdeMessenger";
+ import { ToggleWithIcon } from "./ToggleWithIcon";
++import { usePersistentDisclosure } from "../usePersistentDisclosure";
+ import { ToolCallStatusMessage } from "./ToolCallStatusMessage";
+ import { ToolTruncateHistoryIcon } from "./ToolTruncateHistoryIcon";
+ import { toolCallStateToContextItems } from "./utils";
+@@ -29,7 +30,10 @@ export function SimpleToolCallUI({
+     return contextItems.filter((item) => !item.hidden);
+   }, [toolCallState]);
+ 
+-  const [open, setOpen] = useState(false);
++  const [open, setOpen] = usePersistentDisclosure(
++    `tool:${toolCallState.toolCallId}`,
++    false,
++  );
+ 
+   const isToggleable = shownContextItems.length > 1;
+   const isSingleItem = shownContextItems.length === 1;
+diff --git a/gui/src/pages/gui/ToolCallDiv/index.tsx b/gui/src/pages/gui/ToolCallDiv/index.tsx
+index 398fbb0e3..49ee705be 100644
+--- a/gui/src/pages/gui/ToolCallDiv/index.tsx
++++ b/gui/src/pages/gui/ToolCallDiv/index.tsx
+@@ -1,7 +1,6 @@
+ import { ArrowRightIcon } from "@heroicons/react/24/outline";
+ import { ToolCallState } from "core";
+ import { BuiltInToolNames } from "core/tools/builtIn";
+-import { useState } from "react";
+ import { useAppSelector } from "../../../redux/hooks";
+ import { RootState } from "../../../redux/store";
+ import FunctionSpecificToolCallDiv from "./FunctionSpecificToolCallDiv";
+@@ -10,6 +9,7 @@ import { McpAppRenderer } from "./MCPAppRenderer";
+ import { SimpleToolCallUI } from "./SimpleToolCallUI";
+ import { ToolCallDisplay } from "./ToolCallDisplay";
+ import { getIconByName, getStatusIcon } from "./utils";
++import { usePersistentDisclosure } from "../usePersistentDisclosure";
+ 
+ interface ToolCallDivProps {
+   toolCallStates: ToolCallState[];
+@@ -20,7 +20,10 @@ export function ToolCallDiv({
+   toolCallStates,
+   historyIndex,
+ }: ToolCallDivProps) {
+-  const [open, setOpen] = useState(true);
++  const [open, setOpen] = usePersistentDisclosure(
++    `toolgroup:${historyIndex}:${toolCallStates[0]?.toolCallId ?? ""}`,
++    true,
++  );
+   const availableTools = useAppSelector(
+     (state: RootState) => state.config.config.tools,
+   );
+diff --git a/gui/src/pages/gui/VirtualizedHistory.test.tsx b/gui/src/pages/gui/VirtualizedHistory.test.tsx
+index d0ceee059..15a1614dd 100644
+--- a/gui/src/pages/gui/VirtualizedHistory.test.tsx
++++ b/gui/src/pages/gui/VirtualizedHistory.test.tsx
+@@ -72,6 +72,11 @@ describe("VirtualizedHistory", () => {
+     expect(screen.getByText("footer")).toBeTruthy();
+   });
+ 
++  it("always keeps the streaming tail row mounted", () => {
++    renderHistory(makeItems(150));
++    expect(screen.getByText("message-149")).toBeTruthy();
++  });
++
+   it("virtualizes smaller conversations with a large rendering weight", () => {
+     const items = makeItems(50).map((item) => ({
+       ...item,
+diff --git a/gui/src/pages/gui/VirtualizedHistory.tsx b/gui/src/pages/gui/VirtualizedHistory.tsx
+index 9ad409ee9..486b8c1ca 100644
+--- a/gui/src/pages/gui/VirtualizedHistory.tsx
++++ b/gui/src/pages/gui/VirtualizedHistory.tsx
+@@ -1,5 +1,8 @@
+ import {
++  forwardRef,
++  memo,
+   useEffect,
++  useImperativeHandle,
+   useLayoutEffect,
+   useMemo,
+   useRef,
+@@ -19,6 +22,10 @@ const VIRTUALIZE_AFTER_ITEMS = 100;
+ const VIRTUALIZE_AFTER_WEIGHT = 24_000;
+ const messageWeights = new WeakMap<object, number>();
+ 
++export interface VirtualizedHistoryHandle {
++  scrollToMessage(id: string): boolean;
++}
++
+ interface VirtualizedHistoryProps {
+   scrollRef: RefObject<HTMLDivElement>;
+   header?: ReactNode;
+@@ -28,8 +35,14 @@ interface VirtualizedHistoryProps {
+     item: ChatHistoryItemWithMessageId,
+     index: number,
+   ) => ReactNode;
++  /** Called when the visible row range changes (used by sticky user message). */
++  onVisibleRangeChange?: (firstIndex: number, lastIndex: number) => void;
+ }
+ 
++type RenderItemRef = {
++  current: (item: ChatHistoryItemWithMessageId, index: number) => ReactNode;
++};
++
+ function estimateHeight(item: ChatHistoryItemWithMessageId): number {
+   const base =
+     item.message.role === "user"
+@@ -89,21 +102,79 @@ function findIndexAtOffset(offsets: number[], offset: number): number {
+   return low;
+ }
+ 
++const PlainRow = memo(function PlainRow({
++  item,
++  index,
++  rowRef,
++}: {
++  item: ChatHistoryItemWithMessageId;
++  index: number;
++  rowRef: RenderItemRef;
++}) {
++  return (
++    <div
++      data-chat-row-index={index}
++      data-chat-row-id={item.message.id}
++      data-chat-message
++    >
++      {rowRef.current(item, index)}
++    </div>
++  );
++});
++
++const VirtualRow = memo(function VirtualRow({
++  item,
++  index,
++  top,
++  minHeight,
++  rowRef,
++  renderItemRef,
++}: {
++  item: ChatHistoryItemWithMessageId;
++  index: number;
++  top: number;
++  minHeight?: number;
++  rowRef: (element: HTMLDivElement | null) => void;
++  renderItemRef: RenderItemRef;
++}) {
++  return (
++    <div
++      ref={rowRef}
++      data-chat-row-index={index}
++      data-chat-row-id={item.message.id}
++      data-chat-message
++      style={{
++        position: "absolute",
++        top,
++        left: 0,
++        right: 0,
++        minHeight,
++      }}
++    >
++      {renderItemRef.current(item, index)}
++    </div>
++  );
++});
++
+ /**
+  * Dependency-free virtualized chat history.
+  *
+- * Only the rows intersecting the viewport (plus a small overscan) are mounted.
+- * Heights are measured with ResizeObserver and remembered by message id, so
+- * markdown, code blocks and streaming content can change height without
+- * rendering the entire conversation. Following the bottom is preserved when
+- * the user has not scrolled up, including while the last message streams.
++ * Only rows intersecting the viewport (plus a bounded overscan) are mounted,
++ * and the final row is always mounted so the streaming tail never unmounts
++ * mid-token. Heights are measured with ResizeObserver, batched per animation
++ * frame, remembered by stable message id and row components are memoized so
++ * completed rows are never re-rendered/re-parsed while the tail streams.
+  */
+-/**
+- * Small conversations are cheaper to render as a normal list (and keep all
+- * browser semantics, find-in-page and test behaviour). Long sessions switch
+- * to the dependency-free virtualizer below.
+- */
+-export function VirtualizedHistory(props: VirtualizedHistoryProps) {
++export const VirtualizedHistory = forwardRef<
++  VirtualizedHistoryHandle,
++  VirtualizedHistoryProps
++>(function VirtualizedHistory(props, ref) {
++  const lastId = props.items[props.items.length - 1]?.message.id;
++  const firstId = props.items[0]?.message.id;
++  const lastWeight = props.items.length
++    ? getMessageWeight(props.items[props.items.length - 1])
++    : 0;
++  const structureKey = `${props.items.length}:${firstId ?? ""}:${lastId ?? ""}:${lastWeight > 20000 ? 1 : 0}`;
+   const shouldVirtualize = useMemo(() => {
+     if (props.items.length > VIRTUALIZE_AFTER_ITEMS) {
+       return true;
+@@ -116,60 +187,149 @@ export function VirtualizedHistory(props: VirtualizedHistoryProps) {
+       }
+     }
+     return false;
+-  }, [props.items]);
++  }, [structureKey, props.items.length]);
+ 
+   if (!shouldVirtualize) {
+-    return <PlainHistoryRows {...props} />;
++    return <PlainHistoryRows ref={ref} {...props} />;
+   }
+-  return <VirtualizedHistoryRows {...props} />;
+-}
++  return <VirtualizedHistoryRows ref={ref} {...props} />;
++});
+ 
+ /**
+  * Non-virtualized list (most conversations). Keeps the old list DOM while
+- * restoring bottom-following for new messages and streaming growth.
++ * restoring bottom-following for new messages and streaming growth. Rows are
++ * memoized by item identity so existing messages skip rendering on each chunk.
+  */
+-function PlainHistoryRows({
+-  scrollRef,
+-  header,
+-  footer,
+-  items,
+-  renderItem,
+-}: VirtualizedHistoryProps) {
+-  const firstId = items[0]?.message.id;
++const PlainHistoryRows = forwardRef<
++  VirtualizedHistoryHandle,
++  VirtualizedHistoryProps
++>(function PlainHistoryRows(
++  {
++    scrollRef,
++    header,
++    footer,
++    items,
++    renderItem,
++    onVisibleRangeChange,
++  },
++  ref,
++) {
+   const contentRef = useRef<HTMLDivElement>(null);
++  const renderItemRef = useRef(renderItem);
++  renderItemRef.current = renderItem;
++  const firstId = items[0]?.message.id;
++  const lastId = items[items.length - 1]?.message.id;
+   const userCount = useMemo(
+     () => items.filter((item) => item.message.role === "user").length,
+-    [items],
++    [items.length, firstId, lastId],
+   );
+   const { isStuckRef, scrollToBottom } = useStickToBottom(scrollRef, {
+     contentRef,
+     resetKey: `${firstId ?? ""}:${userCount}`,
+   });
+ 
++  useImperativeHandle(
++    ref,
++    () => ({
++      scrollToMessage(id: string) {
++        const scroller = scrollRef.current;
++        const content = contentRef.current;
++        if (!scroller || !content) return false;
++        const element = content.querySelector(
++          `[data-chat-row-id="${id}"]`,
++        ) as HTMLElement | null;
++        if (!element) return false;
++        const top =
++          element.getBoundingClientRect().top -
++          scroller.getBoundingClientRect().top +
++          scroller.scrollTop -
++          8;
++        isStuckRef.current = false;
++        scroller.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
++        return true;
++      },
++    }),
++    [isStuckRef, scrollRef],
++  );
++
+   useLayoutEffect(() => {
+     if (isStuckRef.current) scrollToBottom();
+   }, [items, isStuckRef, scrollToBottom]);
+ 
++  useEffect(() => {
++    if (!onVisibleRangeChange) return;
++    const scroller = scrollRef.current;
++    const content = contentRef.current;
++    if (!scroller || !content) return;
++    let frame: number | null = null;
++    const report = () => {
++      frame = null;
++      const rows = Array.from(
++        content.querySelectorAll<HTMLElement>("[data-chat-row-index]"),
++      );
++      if (rows.length === 0) {
++        onVisibleRangeChange(-1, -1);
++        return;
++      }
++      const containerRect = scroller.getBoundingClientRect();
++      let first = -1;
++      let last = -1;
++      for (const row of rows) {
++        const rect = row.getBoundingClientRect();
++        if (rect.bottom >= containerRect.top - OVERSCAN_PX) {
++          if (first === -1) {
++            first = Number(row.dataset.chatRowIndex);
++          }
++        }
++        if (rect.top <= containerRect.bottom + OVERSCAN_PX) {
++          last = Number(row.dataset.chatRowIndex);
++        }
++      }
++      if (first === -1) first = 0;
++      if (last === -1) last = rows.length - 1;
++      onVisibleRangeChange(first, last);
++    };
++    const onScroll = () => {
++      if (frame === null) frame = requestAnimationFrame(report);
++    };
++    report();
++    scroller.addEventListener("scroll", onScroll, { passive: true });
++    return () => {
++      scroller.removeEventListener("scroll", onScroll);
++      if (frame !== null) cancelAnimationFrame(frame);
++    };
++  }, [onVisibleRangeChange, scrollRef, items.length]);
++
+   return (
+     <div ref={contentRef}>
+       {header}
+       {items.map((item, index) => (
+-        <div key={item.message.id} data-chat-message>
+-          {renderItem(item, index)}
+-        </div>
++        <PlainRow
++          key={item.message.id}
++          item={item}
++          index={index}
++          rowRef={renderItemRef}
++        />
+       ))}
+       {footer}
+     </div>
+   );
+-}
++});
+ 
+-function VirtualizedHistoryRows({
+-  scrollRef,
+-  header,
+-  footer,
+-  items,
+-  renderItem,
+-}: VirtualizedHistoryProps) {
++const VirtualizedHistoryRows = forwardRef<
++  VirtualizedHistoryHandle,
++  VirtualizedHistoryProps
++>(function VirtualizedHistoryRows(
++  {
++    scrollRef,
++    header,
++    footer,
++    items,
++    renderItem,
++    onVisibleRangeChange,
++  },
++  ref,
++) {
+   const [measureVersion, setMeasureVersion] = useState(0);
+   const [scrollTop, setScrollTop] = useState(0);
+   const [viewportHeight, setViewportHeight] = useState(0);
+@@ -180,32 +340,34 @@ function VirtualizedHistoryRows({
+   const rowRefs = useRef(
+     new Map<string, (element: HTMLDivElement | null) => void>(),
+   );
+-  // Measurements arrive in batches; each batch triggers one render.
+   const pendingMeasurements = useRef(new Map<string, number>());
+   const measurementFrame = useRef<number | null>(null);
+   const scrollFrame = useRef<number | null>(null);
+   const itemsRef = useRef(items);
++  const renderItemRef = useRef(renderItem);
++  renderItemRef.current = renderItem;
+   const firstVisibleIndexRef = useRef(0);
+   const headerRef = useRef<HTMLDivElement>(null);
+   const contentRef = useRef<HTMLDivElement>(null);
+-  const previousUserCount = useRef(0);
+ 
+   itemsRef.current = items;
+ 
++  const lastId = items[items.length - 1]?.message.id;
++  const firstId = items[0]?.message.id;
++  const structureKey = `${items.length}:${firstId ?? ""}:${lastId ?? ""}`;
+   const userCount = useMemo(
+     () => items.filter((item) => item.message.role === "user").length,
+-    [items],
++    [structureKey],
+   );
+-  const firstItemId = items[0]?.message.id;
+   const indexById = useMemo(
+     () => new Map(items.map((item, index) => [item.message.id, index])),
+-    [items],
++    [structureKey],
+   );
+   const { isStuckRef: followBottom, scrollToBottom } = useStickToBottom(
+     scrollRef,
+     {
+       contentRef,
+-      resetKey: `${firstItemId ?? ""}:${userCount}`,
++      resetKey: `${firstId ?? ""}:${userCount}`,
+     },
+   );
+ 
+@@ -217,7 +379,7 @@ function VirtualizedHistoryRows({
+       offset += heights.current.get(item.message.id) ?? estimateHeight(item);
+     }
+     return result;
+-  }, [items, measureVersion]);
++  }, [structureKey, measureVersion]);
+ 
+   const totalHeight = useMemo(() => {
+     if (items.length === 0) {
+@@ -228,7 +390,7 @@ function VirtualizedHistoryRows({
+       offsets[offsets.length - 1] +
+       (heights.current.get(last.message.id) ?? estimateHeight(last))
+     );
+-  }, [items, offsets, measureVersion]);
++  }, [offsets, structureKey, measureVersion]);
+ 
+   const relativeScrollTop = Math.max(0, scrollTop - headerHeight);
+   const firstVisibleIndex = findIndexAtOffset(offsets, relativeScrollTop);
+@@ -245,6 +407,36 @@ function VirtualizedHistoryRows({
+   );
+   firstVisibleIndexRef.current = firstVisibleIndex;
+ 
++  // Always mount the final row: during streaming its renderer stays warm and
++  // its height changes are observed even if the user scrolled far up.
++  const lastIndex = items.length - 1;
++  const renderIndices: number[] = [];
++  for (let i = startIndex; i < endIndex; i++) renderIndices.push(i);
++  if (lastIndex >= 0 && !renderIndices.includes(lastIndex)) {
++    renderIndices.push(lastIndex);
++  }
++
++  useImperativeHandle(
++    ref,
++    () => ({
++      scrollToMessage(id: string) {
++        const index = indexById.get(id);
++        const scroller = scrollRef.current;
++        if (index === undefined || !scroller) return false;
++        const top = Math.max(0, headerHeight + (offsets[index] ?? 0) - 8);
++        followBottom.current = false;
++        scroller.scrollTo({ top, behavior: "smooth" });
++        return true;
++      },
++    }),
++    [followBottom, headerHeight, indexById, offsets, scrollRef],
++  );
++
++  useEffect(() => {
++    if (!onVisibleRangeChange) return;
++    onVisibleRangeChange(firstVisibleIndex, endIndex - 1);
++  }, [endIndex, firstVisibleIndex, onVisibleRangeChange]);
++
+   // Track the viewport and whether the user is at the bottom.
+   useEffect(() => {
+     const element = scrollRef.current;
+@@ -304,7 +496,6 @@ function VirtualizedHistoryRows({
+   }, []);
+ 
+   useLayoutEffect(() => {
+-    previousUserCount.current = userCount;
+     if (followBottom.current) {
+       scrollToBottom();
+     }
+@@ -353,8 +544,8 @@ function VirtualizedHistoryRows({
+         }
+         const index = indexById.get(id) ?? -1;
+         // A row above the viewport grew/shrank. Keep the visible content
+-        // anchored instead of letting it jump, like react-virtuoso's size
+-        // range system does.
++        // anchored instead of letting it jump, like Cline's Virtuoso size
++        // system does.
+         if (
+           !followBottom.current &&
+           previous !== undefined &&
+@@ -376,12 +567,12 @@ function VirtualizedHistoryRows({
+   };
+ 
+   const getRowRef = (id: string) => {
+-    let ref = rowRefs.current.get(id);
+-    if (ref) {
+-      return ref;
++    let refFn = rowRefs.current.get(id);
++    if (refFn) {
++      return refFn;
+     }
+ 
+-    ref = (element: HTMLDivElement | null) => {
++    refFn = (element: HTMLDivElement | null) => {
+       const previous = observers.current.get(id);
+       if (previous) {
+         previous.disconnect();
+@@ -404,37 +595,35 @@ function VirtualizedHistoryRows({
+       observer.observe(element);
+       observers.current.set(id, observer);
+     };
+-    rowRefs.current.set(id, ref);
+-    return ref;
++    rowRefs.current.set(id, refFn);
++    return refFn;
+   };
+ 
+   return (
+     <>
+       <div ref={headerRef}>{header}</div>
+       <div ref={contentRef} style={{ height: totalHeight, position: "relative" }}>
+-        {items.slice(startIndex, endIndex).map((item, visibleIndex) => {
+-          const index = startIndex + visibleIndex;
++        {renderIndices.map((index) => {
++          const item = items[index];
++          if (!item) return null;
+           return (
+-            <div
++            <VirtualRow
+               key={item.message.id}
+-              data-chat-message
+-              ref={getRowRef(item.message.id)}
+-              style={{
+-                position: "absolute",
+-                top: offsets[index],
+-                left: 0,
+-                right: 0,
+-                minHeight: heights.current.has(item.message.id)
++              item={item}
++              index={index}
++              top={offsets[index]}
++              minHeight={
++                heights.current.has(item.message.id)
+                   ? undefined
+-                  : estimateHeight(item),
+-              }}
+-            >
+-              {renderItem(item, index)}
+-            </div>
++                  : estimateHeight(item)
++              }
++              rowRef={getRowRef(item.message.id)}
++              renderItemRef={renderItemRef}
++            />
+           );
+         })}
+       </div>
+       {footer}
+     </>
+   );
+-}
++});
+diff --git a/gui/src/pages/gui/usePersistentDisclosure.ts b/gui/src/pages/gui/usePersistentDisclosure.ts
+new file mode 100644
+index 000000000..ee7468191
+--- /dev/null
++++ b/gui/src/pages/gui/usePersistentDisclosure.ts
+@@ -0,0 +1,44 @@
++import { useCallback, useState } from "react";
++
++// Module-level disclosure state keyed by stable message/tool ids. Virtualized
++// rows unmount/remount while scrolling; keeping expansion state here makes
++// collapse/expand survive virtualization without re-rendering the history.
++const disclosureStore = new Map<string, boolean>();
++
++export function clearDisclosureState(): void {
++  disclosureStore.clear();
++}
++
++export function usePersistentDisclosure(
++  key: string,
++  defaultValue: boolean,
++): readonly [
++  boolean,
++  (value: boolean | ((prev: boolean) => boolean)) => void,
++  () => void,
++] {
++  const [open, setOpenState] = useState<boolean>(() => {
++    const stored = disclosureStore.get(key);
++    return stored === undefined ? defaultValue : stored;
++  });
++
++  const setOpen = useCallback(
++    (value: boolean | ((prev: boolean) => boolean)) => {
++      setOpenState((prev) => {
++        const next =
++          typeof value === "function"
++            ? (value as (prev: boolean) => boolean)(prev)
++            : value;
++        disclosureStore.set(key, next);
++        return next;
++      });
++    },
++    [key],
++  );
++
++  const toggle = useCallback(() => {
++    setOpen((prev) => !prev);
++  }, [setOpen]);
++
++  return [open, setOpen, toggle] as const;
++}
+diff --git a/gui/src/redux/selectors/selectActiveTools.ts b/gui/src/redux/selectors/selectActiveTools.ts
+index b28a3d903..5fc9e63d8 100644
+--- a/gui/src/redux/selectors/selectActiveTools.ts
++++ b/gui/src/redux/selectors/selectActiveTools.ts
+@@ -1,6 +1,10 @@
+ import { createSelector } from "@reduxjs/toolkit";
+ import { Tool } from "core";
+-import { BUILT_IN_GROUP_NAME } from "core/tools/builtIn";
++import {
++  BUILT_IN_GROUP_NAME,
++  BuiltInToolNames,
++} from "core/tools/builtIn";
++import { attemptCompletionTool } from "core/tools/definitions/attemptCompletion";
+ import { DEFAULT_TOOL_SETTING } from "../slices/uiSlice";
+ import { RootState } from "../store";
+ 
+@@ -25,11 +29,34 @@ export const selectActiveTools = createSelector(
+         );
+       });
+       if (mode === "plan") {
+-        return enabledTools.filter(
++        const planTools = enabledTools.filter(
+           (t) => t.group !== BUILT_IN_GROUP_NAME || t.readonly,
+         );
++        return ensureTerminalTool(planTools, tools);
+       }
+-      return enabledTools;
++      return ensureTerminalTool(enabledTools, tools);
+     }
+   },
+ );
++
++function ensureTerminalTool(
++  enabledTools: Tool[],
++  allTools: Tool[],
++): Tool[] {
++  const terminalConfigured = allTools.some(
++    (tool) =>
++      tool.function.name === BuiltInToolNames.AttemptCompletion ||
++      tool.function.name === "attempt_completion",
++  );
++  if (
++    !terminalConfigured ||
++    enabledTools.some(
++      (tool) =>
++        tool.function.name === BuiltInToolNames.AttemptCompletion ||
++        tool.function.name === "attempt_completion",
++    )
++  ) {
++    return enabledTools;
++  }
++  return [...enabledTools, attemptCompletionTool];
++}
+diff --git a/gui/src/redux/slices/sessionSlice.ts b/gui/src/redux/slices/sessionSlice.ts
+index 819dc84a7..259a03a12 100644
+--- a/gui/src/redux/slices/sessionSlice.ts
++++ b/gui/src/redux/slices/sessionSlice.ts
+@@ -26,6 +26,7 @@ import {
+   ToolCallState,
+ } from "core";
+ import { mergeReasoningDetails } from "core/llm/openaiTypeConverters";
++import type { AgentStreamRecoveryReason } from "core/util/agentStreamRecovery";
+ import type { ReasoningMode } from "core/llm/reasoningMode";
+ import {
+   normalizeToolArguments,
+@@ -264,6 +265,11 @@ type SessionState = {
+   contextPercentage?: number;
+   inlineErrorMessage?: InlineErrorMessageType;
+   compactionLoading: Record<number, boolean>; // Track compaction loading by message index
++  pendingProtocolRecovery?: {
++    reason: AgentStreamRecoveryReason;
++    recoveryCount: number;
++    previousOutput: string;
++  };
+ };
+ 
+ export const INITIAL_SESSION_STATE: SessionState = {
+@@ -761,6 +767,7 @@ export const sessionSlice = createSlice({
+     },
+     newSession: (state, { payload }: PayloadAction<Session | undefined>) => {
+       state.lastSessionId = state.id;
++      state.pendingProtocolRecovery = undefined;
+ 
+       state.streamAborter.abort();
+       state.streamAborter = new AbortController();
+@@ -1071,6 +1078,19 @@ export const sessionSlice = createSlice({
+         toolCallState.status = "done";
+       }
+     },
++    setPendingProtocolRecovery: (
++      state,
++      action: PayloadAction<{
++        reason: AgentStreamRecoveryReason;
++        recoveryCount: number;
++        previousOutput: string;
++      }>,
++    ) => {
++      state.pendingProtocolRecovery = action.payload;
++    },
++    clearPendingProtocolRecovery: (state) => {
++      state.pendingProtocolRecovery = undefined;
++    },
+     setToolCallCalling: (
+       state,
+       action: PayloadAction<{
+@@ -1206,6 +1226,8 @@ export const {
+   cancelToolCall,
+   errorToolCall,
+   acceptToolCall,
++  setPendingProtocolRecovery,
++  clearPendingProtocolRecovery,
+   setToolGenerated,
+   updateToolCallOutput,
+   setProcessedToolCallArgs,
+diff --git a/gui/src/redux/thunks/callToolById.ts b/gui/src/redux/thunks/callToolById.ts
+index 46ff72574..41ef74a2c 100644
+--- a/gui/src/redux/thunks/callToolById.ts
++++ b/gui/src/redux/thunks/callToolById.ts
+@@ -7,6 +7,7 @@ import {
+ } from "core/tools/toolCallSanitization";
+ import { buildToolUsageReminder } from "core/tools/toolArgumentValidation";
+ import { ContinueError, ContinueErrorReason } from "core/util/errors";
++import { isAttemptCompletionToolName } from "core/util/agentStreamRecovery";
+ 
+ import { getToolDeclarationMode } from "../util/toolDeclarationMode";
+ 
+@@ -14,9 +15,11 @@ import { callClientTool } from "../../util/clientTools/callClientTool";
+ import { selectSelectedChatModel } from "../slices/configSlice";
+ import {
+   acceptToolCall,
++  clearPendingProtocolRecovery,
+   errorToolCall,
+   setInactive,
+   setToolCallCalling,
++  updateHistoryItemAtIndex,
+   updateToolCallOutput,
+ } from "../slices/sessionSlice";
+ import { ThunkApiType } from "../store";
+@@ -41,6 +44,53 @@ export const callToolById = createAsyncThunk<
+     return;
+   }
+ 
++  // attempt_completion is the explicit terminal protocol tool: it finishes
++  // the turn with the final result and never triggers another model stream.
++  if (isAttemptCompletionToolName(toolCallState.toolCall.function.name)) {
++    const rawResult = toolCallState.parsedArgs?.result;
++    const finalResult = typeof rawResult === "string" ? rawResult : "";
++    dispatch(
++      updateToolCallOutput({
++        toolCallId,
++        contextItems: [
++          {
++            name: "Task completed",
++            description: "Final result",
++            content: finalResult || "Task completed.",
++          },
++        ],
++      }),
++    );
++    dispatch(acceptToolCall({ toolCallId }));
++    const currentState = getState();
++    const assistantIndex = currentState.session.history.findLastIndex(
++      (item) =>
++        item.message.role === "assistant" &&
++        item.toolCallStates?.some((tc) => tc.toolCallId === toolCallId),
++    );
++    if (assistantIndex >= 0 && finalResult.trim()) {
++      const assistantItem = currentState.session.history[assistantIndex];
++      if (assistantItem?.message.role === "assistant") {
++        dispatch(
++          updateHistoryItemAtIndex({
++            index: assistantIndex,
++            updates: {
++              message: {
++                ...assistantItem.message,
++                content: finalResult,
++              },
++            },
++          }),
++        );
++      }
++    }
++    if (currentState.session.pendingProtocolRecovery) {
++      dispatch(clearPendingProtocolRecovery());
++    }
++    dispatch(setInactive());
++    return;
++  }
++
+   const repeatedSignature = JSON.stringify({
+     name: toolCallState.toolCall.function.name,
+     arguments: toolCallState.parsedArgs ?? {},
+diff --git a/gui/src/redux/thunks/streamNormalInput.recovery.test.ts b/gui/src/redux/thunks/streamNormalInput.recovery.test.ts
+index 8892b49f3..6d5ed8d32 100644
+--- a/gui/src/redux/thunks/streamNormalInput.recovery.test.ts
++++ b/gui/src/redux/thunks/streamNormalInput.recovery.test.ts
+@@ -7,7 +7,9 @@ import {
+   toolCallsCreatedInAttempt,
+ } from "./streamNormalInput";
+ import sessionReducer, {
++  clearPendingProtocolRecovery,
+   rollbackStreamAttempt,
++  setPendingProtocolRecovery,
+ } from "../slices/sessionSlice";
+ 
+ describe("agent stream terminal recovery", () => {
+@@ -177,3 +179,39 @@ describe("agent stream terminal recovery", () => {
+     ).toEqual([{ toolCallId: "new" }]);
+   });
+ });
++
++describe("strict text protocol state", () => {
++  it("marks arbitrary prose as protocol violation when tools are available", () => {
++    expect(
++      classifyAgentStreamTerminalResult({
++        visibleOutput: "Je vais maintenant créer les fichiers.",
++        sawReasoning: false,
++        hasToolCalls: false,
++        hasUsefulToolWork: false,
++        aborted: false,
++        recoveryCount: 0,
++        hasToolsAvailable: true,
++        strictProtocol: true,
++      }),
++    ).toEqual({ kind: "recover", reason: "protocol-violation" });
++  });
++
++  it("stores and clears pending protocol recovery for explicit continue resume", () => {
++    const initial = sessionReducer(undefined, { type: "test/init" });
++    const pending = sessionReducer(
++      initial,
++      setPendingProtocolRecovery({
++        reason: "protocol-violation",
++        recoveryCount: 2,
++        previousOutput: "Je vais créer le fichier.",
++      }),
++    );
++    expect(pending.pendingProtocolRecovery).toEqual({
++      reason: "protocol-violation",
++      recoveryCount: 2,
++      previousOutput: "Je vais créer le fichier.",
++    });
++    const cleared = sessionReducer(pending, clearPendingProtocolRecovery());
++    expect(cleared.pendingProtocolRecovery).toBeUndefined();
++  });
++});
+diff --git a/gui/src/redux/thunks/streamNormalInput.ts b/gui/src/redux/thunks/streamNormalInput.ts
+index d33c34976..3c46e7c96 100644
+--- a/gui/src/redux/thunks/streamNormalInput.ts
++++ b/gui/src/redux/thunks/streamNormalInput.ts
+@@ -3,11 +3,14 @@ import { LLMFullCompletionOptions, ModelDescription } from "core";
+ import { applyReasoningMode, ReasoningMode } from "core/llm/reasoningMode";
+ import { getRuleId } from "core/llm/rules/getSystemMessageWithRules";
+ import {
++  buildProtocolCorrection,
+   classifyAgentStreamTerminalResult,
++  createProtocolLoopState,
+   finishReasonLabel,
+   isIncompleteFinishReason,
+-  recoveryInstruction,
++  recordAnnouncement,
+   type AgentStreamRecoveryReason,
++  type ProtocolLoopState,
+ } from "core/util/agentStreamRecovery";
+ import { ToCoreProtocol } from "core/protocol";
+ import { BUILT_IN_GROUP_NAME } from "core/tools/builtIn";
+@@ -16,6 +19,7 @@ import { selectSelectedChatModel } from "../slices/configSlice";
+ import {
+   abortStream,
+   addPromptCompletionPair,
++  clearPendingProtocolRecovery,
+   errorToolCall,
+   rollbackStreamAttempt,
+   setActive,
+@@ -24,6 +28,7 @@ import {
+   setInactive,
+   setInlineErrorMessage,
+   setIsPruned,
++  setPendingProtocolRecovery,
+   setToolGenerated,
+   streamUpdate,
+ } from "../slices/sessionSlice";
+@@ -158,12 +163,23 @@ export const streamNormalInput = createAsyncThunk<
+     depth?: number;
+     recoveryCount?: number;
+     recoveryReason?: AgentStreamRecoveryReason;
++    recoveryPreviousOutput?: string;
++    recoveryRepeatedAnnouncement?: boolean;
++    protocolState?: ProtocolLoopState;
+   },
+   ThunkApiType
+ >(
+   "chat/streamNormalInput",
+   async (
+-    { legacySlashCommandData, depth = 0, recoveryCount = 0, recoveryReason },
++    {
++      legacySlashCommandData,
++      depth = 0,
++      recoveryCount = 0,
++      recoveryReason,
++      recoveryPreviousOutput,
++      recoveryRepeatedAnnouncement,
++      protocolState,
++    },
+     { dispatch, extra, getState },
+   ) => {
+     const configuredMaxAgentTurns =
+@@ -264,22 +280,32 @@ export const streamNormalInput = createAsyncThunk<
+       state.ui.ruleSettings,
+       systemToolsFramework,
+     );
+-    const completionMessages = recoveryReason
+-      ? [
+-          ...messages,
+-          {
+-            role: "user" as const,
+-            content: recoveryInstruction(
+-              recoveryReason,
+-              systemToolsFramework
+-                ? "tool-name"
+-                : useNativeTools
+-                  ? "native"
+-                  : "json",
+-            ),
+-          },
+-        ]
+-      : messages;
++    const protocolFormat = useNativeTools ? "native" : "json";
++    let completionMessages: typeof messages = [...messages];
++    if (recoveryReason) {
++      const previous = (recoveryPreviousOutput ?? "").trim();
++      const correction =
++        recoveryReason === "invalid-tool-call"
++          ? `[ERROR] The previous tool call was malformed or invalid. ${buildProtocolCorrection({
++              format: protocolFormat,
++              previousOutput: previous,
++              attempt: Math.max(1, recoveryCount),
++              repeatedAnnouncement: recoveryRepeatedAnnouncement,
++            })}`
++          : buildProtocolCorrection({
++              format: protocolFormat,
++              previousOutput: previous,
++              attempt: Math.max(1, recoveryCount),
++              repeatedAnnouncement: recoveryRepeatedAnnouncement,
++            });
++      completionMessages = [
++        ...messages,
++        {
++          role: "user" as const,
++          content: correction,
++        },
++      ];
++    }
+ 
+     // TODO parallel tool calls will cause issues with this
+     // because there will be multiple tool messages, so which one should have applied rules?
+@@ -290,6 +316,9 @@ export const streamNormalInput = createAsyncThunk<
+       }),
+     );
+ 
++    if (!recoveryReason && getState().session.pendingProtocolRecovery) {
++      dispatch(clearPendingProtocolRecovery());
++    }
+     dispatch(setActive());
+     dispatch(setInlineErrorMessage(undefined));
+ 
+@@ -470,6 +499,11 @@ export const streamNormalInput = createAsyncThunk<
+         | undefined;
+       const hasToolsAvailable =
+         activeTools.length > 0 && stateAfterStream.session.mode !== "chat";
++      const hasTerminalTool = activeTools.some(
++        (tool) =>
++          tool.function?.name === "attempt_completion" ||
++          tool.function?.name === "AttemptCompletion",
++      );
+       if (
+         isIncompleteFinishReason(finishReason) &&
+         attemptToolCalls.length === 0 &&
+@@ -490,8 +524,17 @@ export const streamNormalInput = createAsyncThunk<
+         hasToolsAvailable,
+         finishReason,
+         invalidToolCall: sawInvalidToolCall,
++        // Agent/plan mode with the terminal tool: prose alone is never a
++        // valid finish. Legacy tool lists without it keep the old heuristic.
++        strictProtocol: hasToolsAvailable && hasTerminalTool,
+       });
+       if (terminalResult.kind === "recover") {
++        const baseProtocolState =
++          protocolState ?? createProtocolLoopState({ recoveryCount });
++        const announcement = recordAnnouncement(
++          baseProtocolState,
++          visibleOutput,
++        );
+         dispatch(
+           rollbackStreamAttempt({
+             historyLength: recoveryHistoryLength,
+@@ -505,6 +548,9 @@ export const streamNormalInput = createAsyncThunk<
+               depth,
+               recoveryCount: recoveryCount + 1,
+               recoveryReason: terminalResult.reason,
++              recoveryPreviousOutput: visibleOutput,
++              recoveryRepeatedAnnouncement: announcement.repeated,
++              protocolState: announcement.state,
+             }),
+           ),
+         );
+@@ -514,9 +560,16 @@ export const streamNormalInput = createAsyncThunk<
+         return;
+       }
+       if (terminalResult.kind === "incomplete") {
+-        throw new Error(
+-          "The model stopped with no usable result after the automatic recovery limit. Review the last response and continue explicitly.",
+-        );
++        dispatch(setPendingProtocolRecovery({
++          reason: "protocol-violation",
++          recoveryCount,
++          previousOutput: visibleOutput,
++        }));
++        dispatch(setInactive());
++        return;
++      }
++      if (getState().session.pendingProtocolRecovery) {
++        dispatch(clearPendingProtocolRecovery());
+       }
+ 
+       // Attach prompt log and end thinking for reasoning models
+diff --git a/gui/src/redux/thunks/streamResponse.ts b/gui/src/redux/thunks/streamResponse.ts
+index b7dc2cbef..623a438a4 100644
+--- a/gui/src/redux/thunks/streamResponse.ts
++++ b/gui/src/redux/thunks/streamResponse.ts
+@@ -6,15 +6,31 @@ import { v4 as uuidv4 } from "uuid";
+ import { resolveEditorContent } from "../../components/mainInput/TipTapEditor/utils/resolveEditorContent";
+ import { selectSelectedChatModel } from "../slices/configSlice";
+ import {
++  clearPendingProtocolRecovery,
+   resetNextCodeBlockToApplyIndex,
+   submitEditorAndInitAtIndex,
+   updateHistoryItemAtIndex,
+ } from "../slices/sessionSlice";
++import { createProtocolLoopState } from "core/util/agentStreamRecovery";
+ import { ThunkApiType } from "../store";
+ import { streamNormalInput } from "./streamNormalInput";
+ import { streamThunkWrapper } from "./streamThunkWrapper";
+ import { updateFileSymbolsFromFiles } from "./updateFileSymbols";
+ 
++function editorJsonPlainText(node: any): string {
++  if (!node) return "";
++  if (typeof node === "string") return node;
++  if (Array.isArray(node)) return node.map(editorJsonPlainText).join("");
++  if (typeof node === "object") {
++    if (typeof node.text === "string") return node.text;
++    return editorJsonPlainText(node.content);
++  }
++  return "";
++}
++
++const CONTINUE_COMMAND_RE =
++  /^(continue|continuer|reprends?|poursuis?|go\s*on|resume|retry|réessaie|reessaie)[.!…]*$/i;
++
+ export const streamResponseThunk = createAsyncThunk<
+   void,
+   {
+@@ -36,6 +52,10 @@ export const streamResponseThunk = createAsyncThunk<
+         })
+       | undefined;
+ 
++    let pendingResume:
++      | { reason: any; recoveryCount: number; previousOutput: string }
++      | undefined;
++
+     await dispatch(
+       streamThunkWrapper(async () => {
+         const state = getState();
+@@ -46,6 +66,35 @@ export const streamResponseThunk = createAsyncThunk<
+           throw new Error("No chat model selected");
+         }
+ 
++        if (!pendingResume && state.session.pendingProtocolRecovery) {
++          const pending = state.session.pendingProtocolRecovery;
++          const submittedText = editorJsonPlainText(editorState).trim();
++          if (CONTINUE_COMMAND_RE.test(submittedText)) {
++            pendingResume = {
++              reason: pending.reason,
++              recoveryCount: pending.recoveryCount,
++              previousOutput: pending.previousOutput,
++            };
++            dispatch(clearPendingProtocolRecovery());
++          }
++        }
++        if (pendingResume) {
++          unwrapResult(
++            await dispatch(
++              streamNormalInput({
++                depth: 0,
++                recoveryCount: pendingResume.recoveryCount,
++                recoveryReason: pendingResume.reason,
++                recoveryPreviousOutput: pendingResume.previousOutput,
++                protocolState: createProtocolLoopState({
++                  recoveryCount: pendingResume.recoveryCount,
++                }),
++              }),
++            ),
++          );
++          return;
++        }
++
+         if (!prepared) {
+           dispatch(
+             submitEditorAndInitAtIndex({ index: inputIndex, editorState }),
+-- 
+2.53.0
+

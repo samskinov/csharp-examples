@@ -10,13 +10,13 @@ du CLI (pensés pour les postes derrière un proxy d’entreprise).
 
 | Ordre | Fichier | Contenu |
 |---|---|---|
-| 1 | `01-continue-improvements.patch` | **Patch consolidé unique** : tout l’ancien empilement 01→12 (ex-02…12 fusionnés) — résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, fallback build core |
-| 2 | `13-continue-stream-recovery-opencode-cli.patch` | **Patch incrémental** à appliquer par-dessus les anciens patchs déjà appliqués (ou par-dessus le patch 01 consolidé) : récupération d’agent FR/EN bornée + `finish_reason`, IDs synthétiques tool_calls, parseurs robustes, assistant/thinking non bloquant, affichage CLI façon opencode (cartes utilisateur bordées à gauche, texte assistant sans puces, gutter 2 colonnes outils, spinner braille 1 cellule, thinking en cours dans le transcript, thinking terminé replié `+ Thought` dépliable clic/`Ctrl+T`, tools inline/cartes, scrollbar, PageUp/PageDown/Home/End/molette/touchpad), virtualisation/scroll GUI, hôte VS Code async/workers (historique/JSON, prompts, repo map/tree-sitter, Greptile, cache/async `GlobalContext` et `.continueignore`), clamp des popovers/dropdowns et auto-resize des contrôles |
+| 1 | `01-continue-improvements.patch` | **Patch consolidé unique (anciens 01→13)** : résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, fallback build core, puis hôte VS Code async/workers, cache/async `GlobalContext`/`.continueignore`, clamp des popovers, affichage CLI façon opencode (cartes bordées, thinking `+ Thought`, tools, scrollbar, navigation) |
+| 2 | `02-continue-cline-gui-agent-protocol.patch` | **Patch incrémental** à appliquer après le patch 01 : protocole texte strict en mode agent/plan avec outil terminal `attempt_completion`, reprise dans le même tour et anti-boucle (annonces en prose, `continue`, appels identiques), prompts CLI/GUI alignés, affichage GUI Cline-like (dernière ligne toujours montée, memoïsation des lignes terminées, sticky user message/scroll-to-message, disclosure persistante par id, markdown/streaming déjà figé, scrollbar overlay VS Code, cache du worker JSON de sessions) |
 
-⚠️ L’ancien empilement 01→12 a été fusionné dans le seul
-`01-continue-improvements.patch` ; les fichiers 02→12 ne sont plus distribués.
-Pour une **installation neuve** : appliquer 01 puis 13. Pour un dépôt où les
-anciens 01→12 sont **déjà appliqués** : appliquer seulement 13.
+⚠️ L’ancien empilement 01→13 a été fusionné dans le seul
+`01-continue-improvements.patch` ; les fichiers 02→12 et 13 ne sont plus distribués.
+Pour une **installation neuve** : appliquer 01 puis 02. Pour un dépôt qui a
+**déjà 01+13 appliqués** (arbre `712906ab2`) : appliquer seulement 02.
 
 ⚠️ **Base exacte obligatoire** : les patchs sont générés sur l'état final de
 `main` (commit `5522c6f` — « docs: remove Sign in link… »). **Ne pas utiliser le
@@ -74,15 +74,25 @@ git checkout main
 :: télécharger les 2 patchs depuis ce repo (navigateur OK) :
 ::   raw.githubusercontent.com/samskinov/csharp-examples/main/<fichier>.patch
 git am 01-continue-improvements.patch
-git am 13-continue-stream-recovery-opencode-cli.patch
+git am 02-continue-cline-gui-agent-protocol.patch
 :: (secours si git am échoue : git apply -3 <fichier>)
 ```
 
-Si les **anciens patchs 01→12** sont déjà appliqués sur le dépôt (HEAD
-`0e8eee737`), ne relancez pas le patch 01 consolidé : appliquez uniquement :
+Si les **anciens patchs 01→13** sont déjà appliqués sur le dépôt (HEAD
+`712906ab2`), ne relancez pas le patch 01 consolidé : appliquez uniquement :
 
 ```cmd
-git am 13-continue-stream-recovery-opencode-cli.patch
+git am 02-continue-cline-gui-agent-protocol.patch
+```
+
+Si seuls les anciens patchs 01→12 sont appliqués (HEAD `0e8eee737`), repartez de
+la base propre et appliquez le patch 01 consolidé (qui contient désormais aussi
+l’ancien patch 13) puis le patch 02 :
+
+```cmd
+git reset --hard 5522c6f44
+git am 01-continue-improvements.patch
+git am 02-continue-cline-gui-agent-protocol.patch
 ```
 
 Si un `git am` a été interrompu auparavant, purger l'état résiduel :
@@ -460,22 +470,22 @@ models:
 - Télémétrie : **strictement opt-in** (`CONTINUE_CLI_ENABLE_TELEMETRY=1` +
   endpoint OTel) — rien ne part par défaut.
 
-## Validation finale patch 13 (opencode CLI + recovery)
+## Validation finale patch 02 (protocole agent texte + affichage Cline-like)
 
-Validation Node 24.22.3 sur `continue/` après les changements du patch 13 :
+Validation Node 24.22.3 sur `continue/` après les changements du patch 02 :
 
-- `git am` vérifié sur base propre : `01-continue-improvements.patch` (1 commit
-  consolidé, arbre identique à l’ancien empilement 40 commits `0e8eee737`) puis
-  `13-continue-stream-recovery-opencode-cli.patch` (1 commit, arbre identique à
-  `d9bb75ae7`) — arbres comparés sha exacts ;
+- `git am` vérifié sur base propre `5522c6f44` : `01-continue-improvements.patch`
+  (1 commit consolidé, arbre `22e25ab36142c8db699db202aef61162cda10dd2`) puis
+  `02-continue-cline-gui-agent-protocol.patch` (arbre final
+  `483fd8acc626d5a4a88bc2708204657fb03fe59e`, identique au HEAD de référence
+  `de1fd9fc7`) ;
 - `tsc --noEmit` core, CLI, GUI et VS Code : OK ;
-- tests CLI complets : **1793 passés**, 27 ignorés (171 fichiers) ;
-- tests GUI complets : **403 passés** (43 fichiers, dont `useStickToBottom.test.tsx` et stress/zero-height `VirtualizedHistory.test.tsx`) ;
+- tests CLI complets : **1794 passés**, 27 ignorés (171 fichiers) ;
+- tests GUI complets : **406 passés** (43 fichiers) ;
 - tests VS Code complets : **99 passés** (9 fichiers) ;
-- tests core `vitest` complets : **1707 passés**, 16 ignorés, 1 todo + les **3 échecs préexistants** connus (`doLoadConfig` ×2, timeout terminal streaming) ;
+- tests core `vitest` complets : **1711 passés**, 16 ignorés, 1 todo + les **3 échecs préexistants** connus (`doLoadConfig` ×2, timeout terminal streaming) ;
 - tests core Jest ciblés `GlobalContext` + `openaiTypeConverters` : **49 passés** ;
 - builds core, GUI (`vite build`), CLI (`esbuild`), extension VS Code (`esbuild`) : OK ;
-- `git am` re-vérifié : arbre après 01 = `b8e869fbf5caf08099cd2ae3efb09877dcfd5e87`, arbre après 13 = `22e25ab36142c8db699db202aef61162cda10dd2` (commit de référence `712906ab2`) ;
 - aucun changement de `package.json`/lockfile de dépendances.
 
 ## 6. Node 24

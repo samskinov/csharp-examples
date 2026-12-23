@@ -1,22 +1,22 @@
 # Audit post-patch Continue — défauts restants et corrections requises
 
-> **Mise à jour patch 13 / consolidation (2026-12-23, finale)** — Le schéma de
-> distribution est passé à **2 patchs** : `01-continue-improvements.patch`
-> (consolidé unique de l’ancien empilement 01→12, arbre identique à
-> `0e8eee737`) et `13-continue-stream-recovery-opencode-cli.patch` (nouveau
-> patch incrémental à appliquer sur les anciens patchs déjà appliqués ou après
-> le patch 01 consolidé). Les fichiers 02→12 ont été fusionnés/retirés. Le
-> patch 13 corrige les points restants (boucle agent FR/EN bornée,
-> `finish_reason`/tool calls sans id, parseurs, freezes renderer/extension host
-> async, affichage CLI façon opencode avec thinking replié/dépliable, tool
-> cards, scrollbar et navigation clavier/souris/touchpad, live streaming dans
-> le transcript), clamp des popovers/dropdowns et auto-resize des contrôles,
-> cache/async `GlobalContext` et `.continueignore`, tests GUI
-> scroll/stress/zero-height et test async JSON sessions. Validation finale :
-> CLI 1793 passés / 27 ignorés, GUI 403 passés, VS Code 99 passés, core vitest
-> 1707 passés + 3 échecs préexistants, builds/tsc OK, `git am` 01+13 vérifié
-> sur `5522c6f44` (arbres identiques aux commits de référence, patch 13 committé `712906ab2`). Les sections
-> historiques ci-dessous gardent la trace de l’audit 01→12.
+> **Mise à jour patch 02 (2026-12-23, finale)** — Le schéma de distribution
+> reste à **2 patchs** : `01-continue-improvements.patch` (consolidé unique des
+> anciens 01→13, arbre identique à `712906ab2`) et
+> `02-continue-cline-gui-agent-protocol.patch` (incrémental). Le patch 02 rend
+> le protocole texte strict : en mode agent/plan avec outils, toute réponse en
+> prose est une violation et non une fin ; outil terminal `attempt_completion`,
+> `AskQuestion`, correction dans le même tour, reprise de `continue` sans
+> nouveau tour, détection des annonces/appels répétés, CLI et GUI alignés.
+> Côté GUI : dernière ligne toujours montée, lignes terminées mémoïsées/sans
+> recalcul, sticky user message + scroll-to-message, disclosure persistante
+> par id, markdown streamé non re-parsé, scrollbar overlay VS Code, worker JSON
+> de sessions réutilisable. Validation finale : CLI 1794 passés / 27 ignorés,
+> GUI 406 passés, VS Code 99 passés, core vitest 1711 passés + 3 échecs
+> préexistants, Jest ciblés 49 passés, builds/tsc OK, `git am` 01+02 vérifié
+> sur `5522c6f44` (arbres `22e25ab36142c8db699db202aef61162cda10dd2` puis
+> `483fd8acc626d5a4a88bc2708204657fb03fe59e`). Les sections historiques
+> ci-dessous gardent la trace de l’audit 01→12.
 
 Audit du 2026-12-23 sur le checkout `continue/` (HEAD `c6449048e`, empilement
 01→10 appliqué, arbre de travail propre). Audit en lecture seule : aucun code
