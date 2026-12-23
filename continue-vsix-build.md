@@ -1,12 +1,12 @@
 # Installer / compiler Continue (VS Code + CLI) avec les patchs
 
-Ce repo fournit **9 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
+Ce repo fournit **10 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
 main) qui suppriment les dépendances aux binaires natifs (SQLite natif,
 ripgrep), rendent le build reproductible depuis le registry npm seul et
 corrigent l'activation Windows — pensés pour les postes derrière un proxy
 d'entreprise.
 
-## Les 9 patchs (dans cet ordre)
+## Les 10 patchs (dans cet ordre)
 
 | Ordre | Fichier | Contenu |
 |---|---|---|
@@ -19,8 +19,9 @@ d'entreprise.
 | 7 | `07-continue-text-tools.patch` | 1 commit : mode texte fiable OpenAI-compatible, aucun `tools`/`tool_calls` natif, sélection d’outils expliquée, réparation/validation des arguments, alias CLI↔GUI, rappels de syntaxe adaptés au mode natif/texte, `/cd` persistant et restauré au resume/fork, ChangeDirectory, MCP prêt avant la première requête, recherche toujours disponible avec fallback grep/findstr, écritures séquentielles, limite agent portée à 100, virtualisation et anti-débordement GUI sans nouvelle dépendance |
 | 8 | `08-continue-cli-streaming-vscode.patch` | 1 commit : affichage CLI stabilisé (hauteur fixe + queue du streaming, mémoïsation de l’historique, flush de fin), activation VS Code Windows sécurisée (certificats système Node au lieu du binding natif win-ca quand disponible) |
 | 9 | `09-continue-no-web-fullscreen-cli.patch` | 1 commit : suppression complète des tools et context providers web (`search_web`, `fetch_url_content`, `@web`, `@url`, Google/HTTP), blocage des clients réseau dans le terminal (curl, wget, ssh, Invoke-WebRequest, Test-NetConnection…), et TUI plein écran avec viewport interne, scroll clavier/molette, redimensionnement et chatbox toujours en bas |
+| 10 | `10-continue-runtime-maturity.patch` | 8 commits : autonomie agent CLI/GUI bornée, états terminaux explicites, récupération des annonces/réponses vides, parser texte fail-closed, annulation réseau/tools/retry, queues bornées et backpressure, listeners/lifecycle webview, virtualisation pondérée, TUI souris/Unicode/sanitisation, locks monorepo reproductibles et packaging VSCE local sans `npx` |
 
-⚠️ Empilement vérifié : `git am` 14+4+1+6+1+1+1+1+1 = **30 commits** sur
+⚠️ Empilement vérifié : `git am` 14+4+1+6+1+1+1+1+1+8 = **38 commits** sur
 `refs/heads/main` propre.
 
 ### Correctifs du patch 07 (vérifiés)
@@ -66,7 +67,7 @@ git clone https://github.com/continuedev/continue continue
 cd continue
 git checkout main
 
-:: télécharger les 9 patchs depuis ce repo (navigateur OK) :
+:: télécharger les 10 patchs depuis ce repo (navigateur OK) :
 ::   raw.githubusercontent.com/samskinov/csharp-examples/main/<fichier>.patch
 git am 01-continue-improvements.patch
 git am 02-continue-cli-modes.patch
@@ -77,6 +78,7 @@ git am 06-continue-agent-performance.patch
 git am 07-continue-text-tools.patch
 git am 08-continue-cli-streaming-vscode.patch
 git am 09-continue-no-web-fullscreen-cli.patch
+git am 10-continue-runtime-maturity.patch
 :: (secours si git am échoue : git apply -3 <fichier>)
 ```
 
@@ -116,10 +118,12 @@ node .\scripts\build-packages.js
 ::    (sharp/libvips et Chrome de puppeteer, inutiles au build) :
 cd core && npm ci --include=dev --ignore-scripts --no-audit --no-fund && npm run build && cd ..
 
-:: 3) gui et extensions : installation des dépendances
-cd gui && npm ci --no-audit --no-fund && cd ..
-cd extensions\vscode && npm ci --no-audit --no-fund && cd ..\..
-cd extensions\cli && npm ci --no-audit --no-fund && cd ..\..
+:: 3) gui et extensions : installation sans lifecycle scripts
+::    --ignore-scripts conserve une installation strictement registry npm
+::    même si le poste bloque les téléchargements de binaires hors npm.
+cd gui && npm ci --ignore-scripts --no-audit --no-fund && cd ..
+cd extensions\vscode && npm ci --ignore-scripts --no-audit --no-fund && cd ..\..
+cd extensions\cli && npm ci --ignore-scripts --no-audit --no-fund && cd ..\..
 ```
 
 `npm ci` installe **exactement** les `package-lock.json` du patch et repart d'un
@@ -196,12 +200,12 @@ npm run build
 
 cd ..\gui
 rmdir /s /q node_modules
-npm ci --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 npm run build
 
 cd ..\extensions\vscode
 rmdir /s /q node_modules
-npm ci --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 echo VSCODE_INSTALL=%ERRORLEVEL%
 npm run prepackage -- --target win32-x64
 npm run package -- --target win32-x64
@@ -418,15 +422,15 @@ dure qu'une commande).
 
 ## 6. Node 24
 
-Node 24 est le runtime de validation recommandé:
+Node 24.15.0 est le runtime de validation recommandé pour l'empilement 01→10:
 
 ```cmd
 node --version
-:: v24.x
+:: v24.15.0
 npm --version
 ```
 
-Toutes les étapes de build doivent utiliser le même Node 24 pour core, gui,
+Toutes les étapes de build doivent utiliser le même Node 24.15.0 pour core, gui,
 CLI et VSIX. Aucun binding natif SQLite/ripgrep n'est requis:
 
 - SQLite utilise `node-sqlite3-wasm`;
@@ -434,6 +438,22 @@ CLI et VSIX. Aucun binding natif SQLite/ripgrep n'est requis:
 - LanceDB VSIX Windows est limité à win32-x64;
 - les scripts `--ignore-scripts` évitent les téléchargements Sharp/Puppeteer
   sans bloquer le build.
+
+Validation finale des patchs 01→10 sur un clone neuf, base `5522c6f`, avec
+Node **24.15.0** et npm 11 :
+
+- `git am` des 10 patchs : OK, **38 commits**, arbre propre ;
+- `npm ci --ignore-scripts` : OK pour core, GUI, CLI et VS Code ;
+- aucun `sqlite3`, `dbinfoz` ou `@vscode/ripgrep` dans les locks ;
+- build packages internes, core, GUI et CLI : OK ;
+- tests CLI complets : **1758 passés**, 27 ignorés ;
+- tests GUI complets : **397 passés** ;
+- tests VS Code complets : **93 passés** ;
+- tests core ciblés du protocole tools : **79 passés** ;
+- typecheck core/GUI/CLI/VS Code : OK ;
+- VSIX `continue-win32-x64-1.3.40.vsix` : construit avec succès ;
+- le packaging appelle le binaire local `node_modules/@vscode/vsce/vsce`,
+  sans `npx` ni résolution réseau supplémentaire.
 
 Validation finale des patchs 07+08 sur un worktree propre (les 8 patchs réappliqués,
 29 commits, `git status` vide) avec Node 24.22.3 :
