@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "0*-continue-*.patch"
+      - "*-continue-*.patch"
       - "continue-vsix-build.md"
       - ".github/workflows/windows-vsix.yml"
 
@@ -31,17 +31,7 @@ jobs:
           cd continue
           git checkout 5522c6f44
           git am ../01-continue-improvements.patch
-          git am ../02-continue-cli-modes.patch
-          git am ../03-continue-fallbacks.patch
-          git am ../04-continue-cli-tools.patch
-          git am ../05-continue-vscode-activation.patch
-          git am ../06-continue-agent-performance.patch
-          git am ../07-continue-text-tools.patch
-          git am ../08-continue-cli-streaming-vscode.patch
-          git am ../09-continue-no-web-fullscreen-cli.patch
-          git am ../10-continue-runtime-maturity.patch
-          git am ../11-continue-audit-fixes-cli-ux.patch
-          git am ../12-continue-core-build-fix.patch
+          git am ../13-continue-stream-recovery-opencode-cli.patch
           git status --short
 
       - name: Build internal packages

@@ -1,30 +1,32 @@
 # Installer / compiler Continue (VS Code + CLI) avec les patchs
 
-Ce repo fournit **12 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
+Ce repo fournit **2 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
 main) qui suppriment les dépendances aux binaires natifs (SQLite natif,
-ripgrep), rendent le build reproductible depuis le registry npm seul et
-corrigent l'activation Windows — pensés pour les postes derrière un proxy
-d'entreprise.
+ripgrep), rendent le build reproductible depuis le registry npm seul, corrigent
+l’activation Windows, fiabilisent l’agent/streaming et modernisent l’affichage
+du CLI (pensés pour les postes derrière un proxy d’entreprise).
 
-## Les 12 patchs (dans cet ordre)
+## Les patchs (dans cet ordre)
 
 | Ordre | Fichier | Contenu |
 |---|---|---|
-| 1 | `01-continue-improvements.patch` | 14 commits : résilience stream/thinking/429, freezes, tools, watchdog |
-| 2 | `02-continue-cli-modes.patch` | 4 commits : CLI chat/plan/agent + tools text, streaming live, perf GUI |
-| 3 | `03-continue-fallbacks.patch` | 1 commit : SQLite WASM, plus de `dbinfoz`/`@database`, recherche intégrée, prepackage |
-| 4 | `04-continue-cli-tools.patch` | 6 commits : chat sans tools natifs, system message unique, `/tool-mode`, tool calls XML, fallback texte, VSIX ciblé |
-| 5 | `05-continue-vscode-activation.patch` | 1 commit : logs d'activation, `system-ca` dynamique, binding `win-ca` |
-| 6 | `06-continue-agent-performance.patch` | 1 commit : outils agent, boucles et streaming texte |
-| 7 | `07-continue-text-tools.patch` | 1 commit : mode texte fiable OpenAI-compatible, aucun `tools`/`tool_calls` natif, sélection d’outils expliquée, réparation/validation des arguments, alias CLI↔GUI, rappels de syntaxe adaptés au mode natif/texte, `/cd` persistant et restauré au resume/fork, ChangeDirectory, MCP prêt avant la première requête, recherche toujours disponible avec fallback grep/findstr, écritures séquentielles, limite agent portée à 100, virtualisation et anti-débordement GUI sans nouvelle dépendance |
-| 8 | `08-continue-cli-streaming-vscode.patch` | 1 commit : affichage CLI stabilisé (hauteur fixe + queue du streaming, mémoïsation de l’historique, flush de fin), activation VS Code Windows sécurisée (certificats système Node au lieu du binding natif win-ca quand disponible) |
-| 9 | `09-continue-no-web-fullscreen-cli.patch` | 1 commit : suppression complète des tools et context providers web (`search_web`, `fetch_url_content`, `@web`, `@url`, Google/HTTP), blocage des clients réseau dans le terminal (curl, wget, ssh, Invoke-WebRequest, Test-NetConnection…), et TUI plein écran avec viewport interne, scroll clavier/molette, redimensionnement et chatbox toujours en bas |
-| 10 | `10-continue-runtime-maturity.patch` | 8 commits : autonomie agent CLI/GUI bornée, états terminaux explicites, récupération des annonces/réponses vides, parser texte fail-closed, annulation réseau/tools/retry, queues bornées et backpressure, listeners/lifecycle webview, virtualisation pondérée, TUI souris/Unicode/sanitisation, locks monorepo reproductibles et packaging VSCE local sans `npx` |
-| 11 | `11-continue-audit-fixes-cli-ux.patch` | 1 commit : correctifs audit post-patch 10 (streaming texte/thinking CLI, buffer webview sans abort, worker de recherche VS Code, permissions/politiques CLI+GUI, compaction/queue/Bash, `/cd` arbre, parseur JSON+TOOL_NAME, docs outils, fallback `config.yaml` reasoningEffortOptions) |
-| 12 | `12-continue-core-build-fix.patch` | 1 commit : rend `core` compilable même si `packages/config-yaml/dist` n’est pas encore rebuild (types `reasoningEffortOptions`/capacité `reasoning` rétro-compatibles dans `core/config/yaml/models.ts`) |
+| 1 | `01-continue-improvements.patch` | **Patch consolidé unique** : tout l’ancien empilement 01→12 (ex-02…12 fusionnés) — résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, fallback build core |
+| 2 | `13-continue-stream-recovery-opencode-cli.patch` | **Patch incrémental** à appliquer par-dessus les anciens patchs déjà appliqués (ou par-dessus le patch 01 consolidé) : récupération d’agent FR/EN bornée + `finish_reason`, IDs synthétiques tool_calls, parseurs robustes, assistant/thinking non bloquant, affichage CLI façon opencode (thinking en cours dans le transcript, thinking terminé replié `+ Thought` dépliable clic/`Ctrl+T`, tools inline/cartes, scrollbar, PageUp/PageDown/Home/End/molette/touchpad), virtualisation/scroll GUI et hôte VS Code async/workers |
 
-⚠️ Empilement vérifié : `git am` 14+4+1+6+1+1+1+1+1+8+1+1 = **40 commits** sur
-`refs/heads/main` propre.
+⚠️ L’ancien empilement 01→12 a été fusionné dans le seul
+`01-continue-improvements.patch` ; les fichiers 02→12 ne sont plus distribués.
+Pour une **installation neuve** : appliquer 01 puis 13. Pour un dépôt où les
+anciens 01→12 sont **déjà appliqués** : appliquer seulement 13.
+
+⚠️ **Base exacte obligatoire** : les patchs sont générés sur l'état final de
+`main` (commit `5522c6f` — « docs: remove Sign in link… »). **Ne pas utiliser le
+tag `v2.1.0-vscode`** : il pointe quelques commits plus tôt et certains hunks ne
+s'appliquent pas. Test décisif après checkout :
+
+```cmd
+git log -1
+:: doit afficher : 5522c6f docs: remove Sign in link (login flow retired) (#13005)
+```
 
 ### Correctifs du patch 07 (vérifiés)
 
@@ -69,31 +71,18 @@ git clone https://github.com/continuedev/continue continue
 cd continue
 git checkout main
 
-:: télécharger les 12 patchs depuis ce repo (navigateur OK) :
+:: télécharger les 2 patchs depuis ce repo (navigateur OK) :
 ::   raw.githubusercontent.com/samskinov/csharp-examples/main/<fichier>.patch
 git am 01-continue-improvements.patch
-git am 02-continue-cli-modes.patch
-git am 03-continue-fallbacks.patch
-git am 04-continue-cli-tools.patch
-git am 05-continue-vscode-activation.patch
-git am 06-continue-agent-performance.patch
-git am 07-continue-text-tools.patch
-git am 08-continue-cli-streaming-vscode.patch
-git am 09-continue-no-web-fullscreen-cli.patch
-git am 10-continue-runtime-maturity.patch
-git am 11-continue-audit-fixes-cli-ux.patch
-git am 12-continue-core-build-fix.patch
+git am 13-continue-stream-recovery-opencode-cli.patch
 :: (secours si git am échoue : git apply -3 <fichier>)
 ```
 
-⚠️ **Base exacte obligatoire** : les patchs sont générés sur l'état final de
-`main` (commit `5522c6f` — « docs: remove Sign in link… »). **Ne pas utiliser le
-tag `v2.1.0-vscode`** : il pointe quelques commits plus tôt et certains hunks ne
-s'appliquent pas. Test décisif après checkout :
+Si les **anciens patchs 01→12** sont déjà appliqués sur le dépôt (HEAD
+`0e8eee737`), ne relancez pas le patch 01 consolidé : appliquez uniquement :
 
 ```cmd
-git log -1
-:: doit afficher : 5522c6f docs: remove Sign in link (login flow retired) (#13005)
+git am 13-continue-stream-recovery-opencode-cli.patch
 ```
 
 Si un `git am` a été interrompu auparavant, purger l'état résiduel :
@@ -435,22 +424,10 @@ models:
   (erreurs, annulation de tool, compaction) et n'envoie qu'un seul system
   message, en première position. Vérifié contre un proxy strict et Ollama.
 - **« Could not locate the bindings file » / `node_sqlite3.node` à l'ouverture
-  de VS Code** : l'ancien patch #3 laissait `dbinfoz` (donc `sqlite3`) dans les
-  dépendances de l'extension ; esbuild l'embarquait et l'activation échouait.
-  Le patch #3 corrigé le retire. Si l'ancien patch #3 est déjà appliqué et
-  qu'aucun patch #4 n'est par-dessus :
-  ```cmd
-  git reset --hard HEAD^
-  git am 03-continue-fallbacks.patch
-
-  cd core && npm ci --include=dev --ignore-scripts --no-audit --no-fund && npm run build && cd ..
-  cd extensions\vscode && npm ci --no-audit --no-fund
-  npm run prepackage -- --target win32-x64 && npm run package -- --target win32-x64
-  ```
-  Si le patch #4 et/ou #5 ont déjà été appliqués par-dessus l'ancien #3,
-  remplacez `HEAD^` par `HEAD~2` (patch #4) ou `HEAD~3` (patch #4 + #5), puis
-  réappliquez `03-continue-fallbacks.patch`, `04-continue-cli-tools.patch` et
-  `05-continue-vscode-activation.patch` dans cet ordre.
+  de VS Code** : ce correctif historique (ex-patch #3) est désormais inclus
+  dans le patch consolidé `01-continue-improvements.patch` (retrait de
+  `dbinfoz`/`sqlite3`, `node-sqlite3-wasm`, recherche intégrée). Sur un dépôt
+  neuf, appliquez 01 puis 13 ; sur un dépôt déjà à `0e8eee737`, appliquez 13.
 
 - **Node 24** validé de bout en bout (v24.22.3) : `engines` >= 20.20.1 ✓.
 - Le **tag nommé `main`** du repo rend `main..branche` ambigu : utiliser
@@ -482,6 +459,19 @@ models:
   compilation de `config.ts` custom à l'exécution est absente.
 - Télémétrie : **strictement opt-in** (`CONTINUE_CLI_ENABLE_TELEMETRY=1` +
   endpoint OTel) — rien ne part par défaut.
+
+## Validation finale patch 13 (opencode CLI + recovery)
+
+Validation Node 24.22.3 sur `continue/` après les changements du patch 13 :
+
+- `git am` vérifié sur base propre : `01-continue-improvements.patch` (1 commit
+  consolidé, arbre identique à l’ancien empilement 40 commits `0e8eee737`) puis
+  `13-continue-stream-recovery-opencode-cli.patch` (1 commit, arbre identique à
+  `d9bb75ae7`) — arbres comparés sha exacts ;
+- `tsc --noEmit` CLI : OK ;
+- tests CLI complets : **1793 passés**, 27 ignorés (171 fichiers) ;
+- build CLI esbuild : OK (bundle 9.34 MB) ;
+- aucun changement de `package.json`/lockfile de dépendances.
 
 ## 6. Node 24
 

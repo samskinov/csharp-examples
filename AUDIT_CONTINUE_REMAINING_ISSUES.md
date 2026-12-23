@@ -1,5 +1,20 @@
 # Audit post-patch Continue — défauts restants et corrections requises
 
+> **Mise à jour patch 13 / consolidation (2026-12-23, finale)** — Le schéma de
+> distribution est passé à **2 patchs** : `01-continue-improvements.patch`
+> (consolidé unique de l’ancien empilement 01→12, arbre identique à
+> `0e8eee737`) et `13-continue-stream-recovery-opencode-cli.patch` (nouveau
+> patch incrémental à appliquer sur les anciens patchs déjà appliqués ou après
+> le patch 01 consolidé). Les fichiers 02→12 ont été fusionnés/retirés. Le
+> patch 13 corrige les points restants (boucle agent FR/EN bornée,
+> `finish_reason`/tool calls sans id, parseurs, freezes renderer/extension host
+> async, affichage CLI façon opencode avec thinking replié/dépliable, tool
+> cards, scrollbar et navigation clavier/souris/touchpad, live streaming dans
+> le transcript). Validation : CLI 1791 tests passés / 27 ignorés, tsc + build
+> CLI OK, `git am` 01+13 vérifié sur `5522c6f44`, arbres identiques aux commits
+> de référence. Les sections historiques ci-dessous gardent la trace de
+> l’audit 01→12.
+
 Audit du 2026-12-23 sur le checkout `continue/` (HEAD `c6449048e`, empilement
 01→10 appliqué, arbre de travail propre). Audit en lecture seule : aucun code
 modifié.
