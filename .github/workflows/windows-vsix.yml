@@ -39,6 +39,8 @@ jobs:
           git am ../07-continue-text-tools.patch
           git am ../08-continue-cli-streaming-vscode.patch
           git am ../09-continue-no-web-fullscreen-cli.patch
+          git am ../10-continue-runtime-maturity.patch
+          git am ../11-continue-audit-fixes-cli-ux.patch
           git status --short
 
       - name: Build internal packages

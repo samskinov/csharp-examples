@@ -1,12 +1,12 @@
 # Installer / compiler Continue (VS Code + CLI) avec les patchs
 
-Ce repo fournit **10 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
+Ce repo fournit **11 patchs** à appliquer sur `continuedev/continue` (v2.1.0 ou
 main) qui suppriment les dépendances aux binaires natifs (SQLite natif,
 ripgrep), rendent le build reproductible depuis le registry npm seul et
 corrigent l'activation Windows — pensés pour les postes derrière un proxy
 d'entreprise.
 
-## Les 10 patchs (dans cet ordre)
+## Les 11 patchs (dans cet ordre)
 
 | Ordre | Fichier | Contenu |
 |---|---|---|
@@ -20,8 +20,9 @@ d'entreprise.
 | 8 | `08-continue-cli-streaming-vscode.patch` | 1 commit : affichage CLI stabilisé (hauteur fixe + queue du streaming, mémoïsation de l’historique, flush de fin), activation VS Code Windows sécurisée (certificats système Node au lieu du binding natif win-ca quand disponible) |
 | 9 | `09-continue-no-web-fullscreen-cli.patch` | 1 commit : suppression complète des tools et context providers web (`search_web`, `fetch_url_content`, `@web`, `@url`, Google/HTTP), blocage des clients réseau dans le terminal (curl, wget, ssh, Invoke-WebRequest, Test-NetConnection…), et TUI plein écran avec viewport interne, scroll clavier/molette, redimensionnement et chatbox toujours en bas |
 | 10 | `10-continue-runtime-maturity.patch` | 8 commits : autonomie agent CLI/GUI bornée, états terminaux explicites, récupération des annonces/réponses vides, parser texte fail-closed, annulation réseau/tools/retry, queues bornées et backpressure, listeners/lifecycle webview, virtualisation pondérée, TUI souris/Unicode/sanitisation, locks monorepo reproductibles et packaging VSCE local sans `npx` |
+| 11 | `11-continue-audit-fixes-cli-ux.patch` | 1 commit : correctifs audit post-patch 10 (streaming texte/thinking CLI, buffer webview sans abort, worker de recherche VS Code, permissions/politiques CLI+GUI, compaction/queue/Bash, `/cd` arbre, parseur JSON+TOOL_NAME, docs outils, fallback `config.yaml` reasoningEffortOptions) |
 
-⚠️ Empilement vérifié : `git am` 14+4+1+6+1+1+1+1+1+8 = **38 commits** sur
+⚠️ Empilement vérifié : `git am` 14+4+1+6+1+1+1+1+1+8+1 = **39 commits** sur
 `refs/heads/main` propre.
 
 ### Correctifs du patch 07 (vérifiés)
@@ -67,7 +68,7 @@ git clone https://github.com/continuedev/continue continue
 cd continue
 git checkout main
 
-:: télécharger les 10 patchs depuis ce repo (navigateur OK) :
+:: télécharger les 11 patchs depuis ce repo (navigateur OK) :
 ::   raw.githubusercontent.com/samskinov/csharp-examples/main/<fichier>.patch
 git am 01-continue-improvements.patch
 git am 02-continue-cli-modes.patch
@@ -79,6 +80,7 @@ git am 07-continue-text-tools.patch
 git am 08-continue-cli-streaming-vscode.patch
 git am 09-continue-no-web-fullscreen-cli.patch
 git am 10-continue-runtime-maturity.patch
+git am 11-continue-audit-fixes-cli-ux.patch
 :: (secours si git am échoue : git apply -3 <fichier>)
 ```
 
@@ -342,6 +344,65 @@ la même erreur.
 change réellement le répertoire de travail persistant (un `cd` dans Bash ne
 dure qu'une commande).
 
+### Déclarer le raisonnement / thinking effort dans `config.yaml`
+
+Certains serveurs OpenAI-compatibles (proxy d'entreprise, vLLM, llama.cpp, LM
+Studio, endpoint custom) ne renvoient pas les capacités de raisonnement ou la
+liste des `reasoning_effort` acceptés. Le CLI et l'interface VS Code ne
+dépendent plus de cette métadonnée pour afficher le contrôle du mode
+raisonnement, et vous pouvez déclarer le contrat au niveau du modèle/provider
+dans `config.yaml` :
+
+```yaml
+models:
+  - name: Modele interne (raisonnement)
+    provider: openai
+    apiBase: https://llm.interne.local/v1
+    model: mon-modele
+    capabilities:
+      - tool_use
+      - reasoning          # active le raisonnement même sans autodétection
+    # Liste des efforts réellement acceptés par le serveur (fallback si le
+    # serveur ne publie pas ses capacités). Le cycle CLI/GUI s'y limite :
+    # auto est toujours ajouté ; none => off, minimal/low => low,
+    # medium => medium, high/max => high.
+    reasoningEffortOptions:
+      - none
+      - low
+      - medium
+      - high
+    roles:
+      - chat
+      - edit
+    defaultCompletionOptions:
+      reasoning: true            # demande explicitement le thinking
+      reasoningEffort: medium    # effort par défaut (auto = ne rien forcer)
+      reasoningBudgetTokens: 4096 # budget pour Anthropic/Bedrock/Cohere/Ollama
+      maxTokens: 64000           # marge suffisante : reasoning + réponse
+```
+
+- **Sans `reasoningEffortOptions`**, le contrôle propose le cycle par défaut
+  `auto → off → low → medium → high`. Avec la liste ci-dessus, il se limite aux
+  modes déclarés (plus `auto`) et `/think` refuse un mode non supporté.
+- **`capabilities: [reasoning]`** force `modelSupportsReasoning` à vrai pour un
+  endpoint custom que Continue ne reconnaît pas.
+- **`defaultCompletionOptions.reasoning` / `reasoningEffort` /
+  `reasoningBudgetTokens`** configurent la requête provider : `reasoning: false`
+  désactive, `reasoningEffort` est envoyé explicitement (`reasoning_effort`)
+  quand vous choisissez un mode autre que `auto`, et le budget sert aux
+  providers à budget (Anthropic, Bedrock, Cohere, Ollama, etc.).
+- **Contrôles utilisateur** : en CLI, `/think [auto|off|low|medium|high]` (ou
+  `/reasoning`), `/thinking [on|off]` pour afficher/masquer les blocs de
+  raisonnement, et la variable `CONTINUE_CLI_REASONING_MODE=high` au démarrage.
+  Dans VS Code, l'ampoule de la barre d'outils cycle les modes disponibles et
+  est mémorisée par modèle. Le mode choisi n'est **jamais** dégradé
+  automatiquement par les retries ou « continue » : si le raisonnement a été
+  interrompu, un message actionnable propose de changer de mode via `/think`
+  ou le contrôle GUI.
+- **Mode texte** : la requête ne contient alors ni `tools` ni champ
+  `reasoning_content` (les endpoints stricts ne les acceptent pas) ; le champ
+  `reasoningEffort` n'est envoyé que lorsque vous avez quitté `auto`.
+
 ## 5. Notes
 
 - **MCP jaune / tools MCP invisibles au premier message** : le handshake MCP
@@ -438,6 +499,29 @@ CLI et VSIX. Aucun binding natif SQLite/ripgrep n'est requis:
 - LanceDB VSIX Windows est limité à win32-x64;
 - les scripts `--ignore-scripts` évitent les téléchargements Sharp/Puppeteer
   sans bloquer le build.
+
+Validation finale du patch 11 sur l’empilement 01→11 (39 commits) avec Node
+24.22.3 :
+
+- `git am` du patch 11 sur le commit du patch 10 : OK, arbre propre ;
+- `tsc --noEmit` : core, CLI, GUI et VS Code OK ;
+- builds : `packages/config-yaml`, `packages/fetch`, core, CLI (`esbuild`),
+  GUI (`vite build`), extension VS Code (`esbuild`) OK ;
+- tests CLI complets : **1764 passés**, 27 ignorés ;
+- tests GUI complets : **399 passés** ;
+- tests VS Code complets : **99 passés** (dont `nativeSearch.vitest.ts` et
+  `webviewProtocol.vitest.ts` avec rafale de 2 000 deltas thinking) ;
+- tests `packages/fetch` : **97 passés** (keepalive SSE et JSON corrompu) ;
+- tests `packages/terminal-security` : **241 passés** ;
+- tests core `vitest` complets : **1699 passés**, 16 ignorés, 1 todo ;
+  les **3 échecs préexistants** restent inchangés (`doLoadConfig.vitest.ts`
+  ×2 et `runTerminalCommand.timeout.vitest.ts` ×1) ;
+- tests core Jest ciblés `openaiTypeConverters.test.ts` : **29 passés** (dont
+  `fromChatCompletionChunkAll` raisonnement/contenu/tool_calls) ;
+- aucun changement de `package.json`/lockfile de dépendances ;
+- fallback `config.yaml` raisonnement/efforts documenté ci-dessus
+  (`capabilities: [reasoning]`, `reasoningEffortOptions`,
+  `defaultCompletionOptions.reasoning/reasoningEffort/reasoningBudgetTokens`).
 
 Validation finale des patchs 01→10 sur un clone neuf, base `5522c6f`, avec
 Node **24.15.0** et npm 11 :
