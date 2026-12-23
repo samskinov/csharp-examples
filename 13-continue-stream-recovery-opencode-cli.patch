@@ -1,4 +1,4 @@
-From 817f735ea327aeb9464db7e8fb32f709eb02d400 Mon Sep 17 00:00:00 2001
+From 712906ab2e0ac3d042227e4fa1d9f0e3592349ea Mon Sep 17 00:00:00 2001
 From: Sam <sam@example.com>
 Date: Wed, 23 Dec 2026 17:11:58 +0100
 Subject: [PATCH] fix(agent,cli,gui): stream recovery, async host and
@@ -36,18 +36,21 @@ Subject: [PATCH] fix(agent,cli,gui): stream recovery, async host and
  extensions/cli/src/ui/MarkdownRenderer.tsx    |  10 +-
  extensions/cli/src/ui/TUIChat.tsx             | 143 ++++++--
  extensions/cli/src/ui/ToolResultSummary.tsx   | 235 ++++++------
+ .../__tests__/TUIChat.toolPermission.test.tsx |   2 +-
+ .../cli/src/ui/components/ActionStatus.tsx    |   6 +-
  .../components/FullscreenTranscript.test.tsx  | 151 ++++++++
  .../ui/components/FullscreenTranscript.tsx    | 337 +++++++++++++++---
- .../cli/src/ui/components/MemoizedMessage.tsx | 176 ++++-----
+ .../cli/src/ui/components/MemoizedMessage.tsx | 223 ++++++------
+ .../cli/src/ui/components/OpenCodeSpinner.tsx |  20 ++
  .../ui/components/QueuedPromptDock.test.tsx   |  31 ++
  .../src/ui/components/QueuedPromptDock.tsx    |  52 +++
  .../src/ui/components/StaticChatContent.tsx   |  11 -
- .../ui/components/StreamingContent.test.tsx   |  23 +-
- .../src/ui/components/StreamingContent.tsx    |   8 +-
+ .../ui/components/StreamingContent.test.tsx   |  27 +-
+ .../src/ui/components/StreamingContent.tsx    |  32 +-
  .../src/ui/components/ThinkingBlock.test.tsx  |  50 +++
  .../cli/src/ui/components/ThinkingBlock.tsx   | 106 ++++++
- .../src/ui/components/ToolCallView.test.tsx   | 118 ++++++
- .../cli/src/ui/components/ToolCallView.tsx    | 222 ++++++++++++
+ .../src/ui/components/ToolCallView.test.tsx   | 117 ++++++
+ .../cli/src/ui/components/ToolCallView.tsx    | 224 ++++++++++++
  .../cli/src/ui/hooks/useMessageRenderer.tsx   |  12 +-
  .../cli/src/ui/terminal/navigation.test.ts    |  45 +++
  extensions/cli/src/ui/terminal/navigation.ts  |  72 ++++
@@ -69,10 +72,11 @@ Subject: [PATCH] fix(agent,cli,gui): stream recovery, async host and
  gui/src/redux/slices/sessionSlice.test.ts     | 110 ++++++
  gui/src/redux/slices/sessionSlice.ts          |  53 ++-
  gui/src/redux/thunks/streamNormalInput.ts     |  35 +-
- 64 files changed, 3329 insertions(+), 667 deletions(-)
+ 67 files changed, 3405 insertions(+), 695 deletions(-)
  create mode 100644 core/util/agentStreamRecovery.vitest.ts
  create mode 100644 core/util/sessionJson.ts
  create mode 100644 core/util/sessionJson.vitest.ts
+ create mode 100644 extensions/cli/src/ui/components/OpenCodeSpinner.tsx
  create mode 100644 extensions/cli/src/ui/components/QueuedPromptDock.test.tsx
  create mode 100644 extensions/cli/src/ui/components/QueuedPromptDock.tsx
  create mode 100644 extensions/cli/src/ui/components/ThinkingBlock.test.tsx
@@ -2382,7 +2386,7 @@ index 2a6f19d10..2e7ea551e 100644
          )}
        </Box>
 diff --git a/extensions/cli/src/ui/ToolResultSummary.tsx b/extensions/cli/src/ui/ToolResultSummary.tsx
-index 97e179427..c1aa83c03 100644
+index 97e179427..2d6c8c4eb 100644
 --- a/extensions/cli/src/ui/ToolResultSummary.tsx
 +++ b/extensions/cli/src/ui/ToolResultSummary.tsx
 @@ -5,25 +5,46 @@ import React from "react";
@@ -2424,7 +2428,7 @@ index 97e179427..c1aa83c03 100644
  }) => {
 -  if (!content) {
 +  const { columns } = useTerminalSize();
-+  const prefix = variant === "block" ? "" : "⎿ ";
++  const prefix = variant === "block" ? "" : "↳ ";
 +  const content = sanitizeTerminalText(rawContent ?? "");
 +
 +  if (!content.trim()) {
@@ -2743,6 +2747,50 @@ index 97e179427..c1aa83c03 100644
      </Box>
    );
  };
+diff --git a/extensions/cli/src/ui/__tests__/TUIChat.toolPermission.test.tsx b/extensions/cli/src/ui/__tests__/TUIChat.toolPermission.test.tsx
+index 22e2ebb6a..99eed652e 100644
+--- a/extensions/cli/src/ui/__tests__/TUIChat.toolPermission.test.tsx
++++ b/extensions/cli/src/ui/__tests__/TUIChat.toolPermission.test.tsx
+@@ -360,7 +360,7 @@ describe("TUIChat - Tool Permission Tests", () => {
+     const messageOutput = messageFrame();
+ 
+     // Verify the red dot appears (for failed tool call)
+-    expect(messageOutput).toContain("●");
++    expect(messageOutput).toContain("✗");
+ 
+     // Verify the tool name appears
+     expect(messageOutput).toContain("Edit");
+diff --git a/extensions/cli/src/ui/components/ActionStatus.tsx b/extensions/cli/src/ui/components/ActionStatus.tsx
+index 84f17b313..304cb20eb 100644
+--- a/extensions/cli/src/ui/components/ActionStatus.tsx
++++ b/extensions/cli/src/ui/components/ActionStatus.tsx
+@@ -1,8 +1,8 @@
+ import { Box, Text } from "ink";
+ import React from "react";
+ 
+-import { LoadingAnimation } from "../LoadingAnimation.js";
+ import { Timer } from "../Timer.js";
++import { OpenCodeSpinner } from "./OpenCodeSpinner.js";
+ 
+ interface ActionStatusProps {
+   visible: boolean;
+@@ -20,14 +20,14 @@ const ActionStatus: React.FC<ActionStatusProps> = ({
+   message,
+   showSpinner = false,
+   color = "dim",
+-  loadingColor = "green",
++  loadingColor = "gray",
+   additionalHint,
+ }) => {
+   if (!visible) return null;
+ 
+   return (
+     <Box paddingX={1} flexDirection="row" gap={1}>
+-      {showSpinner && <LoadingAnimation color={loadingColor} visible={true} />}
++      {showSpinner && <OpenCodeSpinner color={loadingColor} />}
+       <Text color={color}>{message}</Text>
+       <Text color="dim">(</Text>
+       <Timer startTime={startTime} />
 diff --git a/extensions/cli/src/ui/components/FullscreenTranscript.test.tsx b/extensions/cli/src/ui/components/FullscreenTranscript.test.tsx
 index cd7bd9ca0..50b325674 100644
 --- a/extensions/cli/src/ui/components/FullscreenTranscript.test.tsx
@@ -3345,7 +3393,7 @@ index c610a5159..b84d80afb 100644
    );
  }
 diff --git a/extensions/cli/src/ui/components/MemoizedMessage.tsx b/extensions/cli/src/ui/components/MemoizedMessage.tsx
-index cb00d5d69..b3f926ac0 100644
+index cb00d5d69..496323fb6 100644
 --- a/extensions/cli/src/ui/components/MemoizedMessage.tsx
 +++ b/extensions/cli/src/ui/components/MemoizedMessage.tsx
 @@ -1,13 +1,16 @@
@@ -3381,11 +3429,20 @@ index cb00d5d69..b3f926ac0 100644
  
  export const MemoizedMessage = memo<MemoizedMessageProps>(
 -  ({ item, index, hideBullet = false, showThinking = false }) => {
-+  ({ item, index, hideBullet = false, showThinking = false, expandThinking = false }) => {
++  ({ item, index, showThinking = false, expandThinking = false }) => {
      const { message, toolCallStates, conversationSummary } = item;
      const isUser = message.role === "user";
      const isSystem = message.role === "system";
-@@ -93,19 +97,15 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
+@@ -82,7 +86,7 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
+     // Handle system messages
+     if (isSystem) {
+       return (
+-        <Box key={index} marginBottom={1}>
++        <Box key={index} marginBottom={1} paddingLeft={2}>
+           <Text color="dim" italic>
+             {sanitizeTerminalText(String(message.content ?? ""))}
+           </Text>
+@@ -93,46 +97,65 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
      // Thinking/reasoning blocks are display-only and controlled by /thinking.
      if (isThinking) {
        if (!showThinking) return null;
@@ -3413,7 +3470,49 @@ index cb00d5d69..b3f926ac0 100644
        );
      }
  
-@@ -127,10 +127,10 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
+     // Handle conversation summary (compaction)
+     if (conversationSummary) {
++      return (
++        <Box key={index} marginBottom={1} marginLeft={2} marginRight={2}>
++          <Box
++            flexGrow={1}
++            borderStyle="single"
++            borderBottom={false}
++            borderLeft={false}
++            borderRight={false}
++            borderColor="gray"
++          />
++        </Box>
++      );
++    }
++
++    // User prompts use opencode's raised left-bordered card (no bullet).
++    if (isUser) {
+       return (
+         <Box
+           key={index}
++          flexDirection="column"
+           marginBottom={1}
++          marginLeft={2}
++          marginRight={2}
++          paddingLeft={1}
++          paddingRight={1}
+           borderStyle="single"
++          borderTop={false}
+           borderBottom={false}
+-          borderLeft={false}
+           borderRight={false}
+-          borderColor="gray"
+-        />
++          borderColor="blue"
++        >
++          <Text color="white" wrap="wrap">
++            {formatMessageContentForDisplay(message.content, false)}
++          </Text>
++        </Box>
+       );
+     }
+ 
      // Handle tool calls
      if (toolCallStates && toolCallStates.length > 0) {
        return (
@@ -3422,12 +3521,14 @@ index cb00d5d69..b3f926ac0 100644
            {/* Render assistant message content if any */}
 -          {message.content && (
 -            <Box marginBottom={1}>
+-              <Text color="white">{hideBullet ? " " : "●"}</Text>
+-              <Text> </Text>
 +          {message.content ? (
-+            <Box marginBottom={0}>
-               <Text color="white">{hideBullet ? " " : "●"}</Text>
-               <Text> </Text>
++            <Box paddingLeft={2} marginBottom={0}>
                <MarkdownRenderer
-@@ -140,75 +140,76 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
+                 content={formatMessageContentForDisplay(
+                   message.content,
+@@ -140,88 +163,77 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
                  )}
                />
              </Box>
@@ -3532,6 +3633,13 @@ index cb00d5d69..b3f926ac0 100644
 +    const isLiveStreaming = isAssistant && Boolean(metadata.streaming);
      const isStreaming = isAssistant && !message.content && !toolCallStates;
  
+-    return (
+-      <Box key={index} marginBottom={1}>
+-        <Text color={isUser ? "blue" : "white"}>{hideBullet ? " " : "●"}</Text>
+-        <Text> </Text>
+-        {isUser ? (
+-          <Text color="dim">
+-            {formatMessageContentForDisplay(message.content, false)}
 +    if (isLiveStreaming) {
 +      // Keep live preview work bounded: sanitize/filter only a tail window so
 +      // long answers stay responsive while tokens stream in.
@@ -3549,24 +3657,30 @@ index cb00d5d69..b3f926ac0 100644
 +      const preview =
 +        safe.length > maxChars ? safe.slice(-maxChars) : safe;
 +      return (
-+        <Box key={index} marginBottom={1}>
-+          <Text color={hideBullet ? "white" : "white"}>
-+            {hideBullet ? " " : "●"}
-+          </Text>
-+          <Text> </Text>
++        <Box key={index} marginBottom={1} paddingLeft={2}>
 +          <Text color="white" wrap="wrap">
 +            {clipped ? "…" : ""}
 +            {preview}
 +            <Text color="gray">▍</Text>
-+          </Text>
+           </Text>
+-        ) : (
+-          <MarkdownRenderer
+-            content={formatMessageContentForDisplay(message.content, true)}
+-          />
+-        )}
 +        </Box>
 +      );
 +    }
 +
-     return (
-       <Box key={index} marginBottom={1}>
-         <Text color={isUser ? "blue" : "white"}>{hideBullet ? " " : "●"}</Text>
-@@ -234,16 +235,25 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
++    return (
++      <Box key={index} marginBottom={1} paddingLeft={2} flexDirection="row">
++        <MarkdownRenderer
++          content={formatMessageContentForDisplay(message.content, true)}
++        />
+         {isStreaming && <Text color="dim">▋</Text>}
+       </Box>
+     );
+@@ -234,16 +246,25 @@ export const MemoizedMessage = memo<MemoizedMessageProps>(
      const prevToolStates = prevProps.item.toolCallStates;
      const nextToolStates = nextProps.item.toolCallStates;
  
@@ -3594,6 +3708,32 @@ index cb00d5d69..b3f926ac0 100644
      );
    },
  );
+diff --git a/extensions/cli/src/ui/components/OpenCodeSpinner.tsx b/extensions/cli/src/ui/components/OpenCodeSpinner.tsx
+new file mode 100644
+index 000000000..a7be84fe5
+--- /dev/null
++++ b/extensions/cli/src/ui/components/OpenCodeSpinner.tsx
+@@ -0,0 +1,20 @@
++import { Text } from "ink";
++import React, { useEffect, useState } from "react";
++
++// Same single-cell braille frames as opencode's Spinner component.
++const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
++
++export const OpenCodeSpinner: React.FC<{ color?: string }> = ({
++  color = "gray",
++}) => {
++  const [frame, setFrame] = useState(0);
++
++  useEffect(() => {
++    const timer = setInterval(() => {
++      setFrame((value) => (value + 1) % SPINNER_FRAMES.length);
++    }, 80);
++    return () => clearInterval(timer);
++  }, []);
++
++  return <Text color={color}>{SPINNER_FRAMES[frame]}</Text>;
++};
 diff --git a/extensions/cli/src/ui/components/QueuedPromptDock.test.tsx b/extensions/cli/src/ui/components/QueuedPromptDock.test.tsx
 new file mode 100644
 index 000000000..a937d7639
@@ -3733,10 +3873,10 @@ index 0b42823b9..7c1d84e81 100644
    );
  };
 diff --git a/extensions/cli/src/ui/components/StreamingContent.test.tsx b/extensions/cli/src/ui/components/StreamingContent.test.tsx
-index 78238c6c8..bcbee1023 100644
+index 78238c6c8..bf3d4d1f5 100644
 --- a/extensions/cli/src/ui/components/StreamingContent.test.tsx
 +++ b/extensions/cli/src/ui/components/StreamingContent.test.tsx
-@@ -18,17 +18,34 @@ describe("StreamingContent", () => {
+@@ -18,21 +18,38 @@ describe("StreamingContent", () => {
      expect(lines.length).toBeLessThanOrEqual(10);
    });
  
@@ -3773,12 +3913,26 @@ index 78238c6c8..bcbee1023 100644
 +    expect(frame.split("\n").length).toBeGreaterThan(5);
    });
  
-   it("still renders a status line before the first token", () => {
+-  it("still renders a status line before the first token", () => {
++  it("still renders a cursor before the first token", () => {
+     const { lastFrame } = render(<StreamingContent content="" />);
+-    expect(lastFrame()).toContain("●");
++    expect(lastFrame()).toContain("▍");
+   });
+ });
 diff --git a/extensions/cli/src/ui/components/StreamingContent.tsx b/extensions/cli/src/ui/components/StreamingContent.tsx
-index 93366b337..4c94122fe 100644
+index 93366b337..cde31ff62 100644
 --- a/extensions/cli/src/ui/components/StreamingContent.tsx
 +++ b/extensions/cli/src/ui/components/StreamingContent.tsx
-@@ -19,7 +19,7 @@ export function StreamingContent(props: {
+@@ -2,6 +2,7 @@ import { Box, Text } from "ink";
+ import React from "react";
+ 
+ import { useTerminalSize } from "../hooks/useTerminalSize.js";
++import { OpenCodeSpinner } from "./OpenCodeSpinner.js";
+ import { sanitizeTerminalText } from "../terminal/text.js";
+ 
+ /**
+@@ -19,7 +20,7 @@ export function StreamingContent(props: {
    const { columns, rows } = useTerminalSize();
    const isThinking = props.variant === "thinking";
    const maxLines = isThinking
@@ -3787,7 +3941,7 @@ index 93366b337..4c94122fe 100644
      : Math.max(3, Math.min(8, Math.floor(rows / 4)));
    const maxChars = Math.max(1000, columns * maxLines * 4);
    const content = sanitizeTerminalText(props.content);
-@@ -31,10 +31,14 @@ export function StreamingContent(props: {
+@@ -31,23 +32,42 @@ export function StreamingContent(props: {
      lines.push("");
    }
  
@@ -3802,7 +3956,39 @@ index 93366b337..4c94122fe 100644
 +      height={boxHeight}
        flexShrink={0}
        overflow="hidden"
++      paddingLeft={2}
      >
+-      {lines.map((line, index) => (
++      {isThinking ? (
++        <Box flexDirection="row">
++          <OpenCodeSpinner color="gray" />
++          <Text color="gray"> </Text>
++          <Text color="gray" italic wrap="truncate-end">
++            {clipped ? "… " : ""}
++            {lines[0]}
++          </Text>
++        </Box>
++      ) : (
++        <Text color="white" wrap="truncate-end">
++          {clipped ? "… " : ""}
++          {lines[0]}
++          {lines.length === 1 ? <Text color="gray">▍</Text> : null}
++        </Text>
++      )}
++      {lines.slice(1).map((line, index) => (
+         <Text
+           key={index}
+           wrap="truncate-end"
+           color={isThinking ? "gray" : undefined}
+           italic={isThinking}
+         >
+-          {index === 0
+-            ? `${clipped ? "… " : isThinking ? "◌ " : "● "}${line}`
+-            : line || " "}
++          {line || " "}
+         </Text>
+       ))}
+     </Box>
 diff --git a/extensions/cli/src/ui/components/ThinkingBlock.test.tsx b/extensions/cli/src/ui/components/ThinkingBlock.test.tsx
 new file mode 100644
 index 000000000..79e13e463
@@ -3861,7 +4047,7 @@ index 000000000..79e13e463
 +});
 diff --git a/extensions/cli/src/ui/components/ThinkingBlock.tsx b/extensions/cli/src/ui/components/ThinkingBlock.tsx
 new file mode 100644
-index 000000000..54dab6b6b
+index 000000000..a9629aeac
 --- /dev/null
 +++ b/extensions/cli/src/ui/components/ThinkingBlock.tsx
 @@ -0,0 +1,106 @@
@@ -3869,8 +4055,8 @@ index 000000000..54dab6b6b
 +import React from "react";
 +
 +import { MarkdownRenderer } from "../MarkdownRenderer.js";
-+import { LoadingAnimation } from "../LoadingAnimation.js";
 +import { sanitizeTerminalText } from "../terminal/text.js";
++import { OpenCodeSpinner } from "./OpenCodeSpinner.js";
 +
 +const MAX_STREAMING_LINES = 200;
 +
@@ -3922,10 +4108,10 @@ index 000000000..54dab6b6b
 +    const title = reasoningTitle(text);
 +
 +    return (
-+      <Box flexDirection="column" marginBottom={1}>
++      <Box flexDirection="column" marginBottom={1} marginLeft={2}>
 +        <Box flexDirection="row">
 +          {streaming ? (
-+            <LoadingAnimation visible={true} color="gray" />
++            <OpenCodeSpinner color="gray" />
 +          ) : (
 +            <Text color="gray">{expanded ? "- " : "+ "}</Text>
 +          )}
@@ -3973,10 +4159,10 @@ index 000000000..54dab6b6b
 +ThinkingBlock.displayName = "ThinkingBlock";
 diff --git a/extensions/cli/src/ui/components/ToolCallView.test.tsx b/extensions/cli/src/ui/components/ToolCallView.test.tsx
 new file mode 100644
-index 000000000..11adbd0b2
+index 000000000..05de63c50
 --- /dev/null
 +++ b/extensions/cli/src/ui/components/ToolCallView.test.tsx
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,117 @@
 +import { render } from "ink-testing-library";
 +import React from "react";
 +
@@ -3993,11 +4179,11 @@ index 000000000..11adbd0b2
 +      />,
 +    );
 +    const frame = lastFrame() ?? "";
-+    expect(frame).toContain("●");
 +    expect(frame).toContain("→");
 +    expect(frame).toContain("Read");
 +    expect(frame).toContain("src/index.ts");
-+    expect(frame).toContain("⎿");
++    expect(frame).toContain("↳");
++    expect(frame).not.toContain("●");
 +  });
 +
 +  it("shows a compact command header and opencode-collapsed block output", () => {
@@ -4031,7 +4217,6 @@ index 000000000..11adbd0b2
 +      />,
 +    );
 +    const frame = lastFrame() ?? "";
-+    expect(frame).toContain("●");
 +    expect(frame).toContain("✗");
 +    expect(frame).toContain("Cancelled by user");
 +  });
@@ -4045,9 +4230,9 @@ index 000000000..11adbd0b2
 +      />,
 +    );
 +    const frame = lastFrame() ?? "";
-+    expect(frame).toContain("○");
 +    expect(frame).toContain("Search");
 +    expect(frame).toContain('"TODO" in src');
++    expect(frame).not.toContain("○");
 +  });
 +});
 +
@@ -4057,8 +4242,8 @@ index 000000000..11adbd0b2
 +      <ToolCallView toolName="Read" status="generating" />,
 +    );
 +    const frame = lastFrame() ?? "";
-+    expect(frame).toContain("○");
 +    expect(frame).toContain("Reading file…");
++    expect(frame).not.toContain("○");
 +    expect(frame).not.toContain("… …");
 +  });
 +
@@ -4097,10 +4282,10 @@ index 000000000..11adbd0b2
 +});
 diff --git a/extensions/cli/src/ui/components/ToolCallView.tsx b/extensions/cli/src/ui/components/ToolCallView.tsx
 new file mode 100644
-index 000000000..97628737b
+index 000000000..23dd3dc32
 --- /dev/null
 +++ b/extensions/cli/src/ui/components/ToolCallView.tsx
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,224 @@
 +import { Box, Text } from "ink";
 +import React from "react";
 +
@@ -4110,8 +4295,8 @@ index 000000000..97628737b
 +  toolHeaderText,
 +} from "src/tools/ToolCallTitle.js";
 +
-+import { LoadingAnimation } from "../LoadingAnimation.js";
 +import { ToolResultSummary } from "../ToolResultSummary.js";
++import { OpenCodeSpinner } from "./OpenCodeSpinner.js";
 +
 +// Always rendered as a bordered block card, like opencode's BlockTool.
 +const ALWAYS_BLOCK_TOOLS = new Set([
@@ -4214,7 +4399,8 @@ index 000000000..97628737b
 +/**
 + * Tool call row modeled after opencode's TUI:
 + * - inline tools (Read/Search/Glob/WebFetch...) are one compact line with an
-+ *   icon, tool label and muted result summary;
++ *   icon/spinner in an opencode-like 2-column gutter, muted label and muted
++ *   result summary;
 + * - Write/Edit/Bash/Subagent/Checklist render as a bordered block card so
 + *   diffs and command output stay visually grouped with their call.
 + */
@@ -4241,29 +4427,29 @@ index 000000000..97628737b
 +        : limitErrorLines(content || "Tool execution failed")
 +      : "";
 +
-+    const dot = isDone || isErrored ? "●" : "○";
-+    const dotColor = isErrored ? "red" : isDone ? "green" : "yellow";
-+    const foreground = isErrored ? "red" : "white";
-+    const muted = isErrored ? "red" : "gray";
++    const isBash =
++      name === "bash" ||
++      name === "shell" ||
++      name === "runterminalcommand" ||
++      name === "terminalcommand";
++    const accent = isErrored ? "red" : "gray";
++    const labelColor = isErrored ? "red" : isBash && isBlock ? "white" : "gray";
 +
 +    const header = (
 +      <Box flexDirection="row">
-+        <Box flexShrink={0}>
-+          <Text color={dotColor}>{dot}</Text>
-+        </Box>
-+        <Text> </Text>
-+        <Box flexShrink={0}>
++        <Box width={2} flexShrink={0}>
 +          {showSpinner ? (
-+            <LoadingAnimation color="yellow" visible={true} />
++            <OpenCodeSpinner color={accent} />
 +          ) : (
-+            <Text color={muted}>{icon}</Text>
++            <Text color={accent}>{icon}</Text>
 +          )}
 +        </Box>
-+        <Text> </Text>
 +        <Box flexGrow={1} minWidth={0}>
-+          <Text color={foreground} bold={!isRunning && !isErrored} wrap="truncate">
++          <Text color={labelColor} wrap="truncate">
 +            {label}
-+            {summary ? <Text color={muted}> {summary}</Text> : null}
++            {summary ? (
++              <Text color={isErrored ? "red" : "gray"}> {summary}</Text>
++            ) : null}
 +          </Text>
 +        </Box>
 +      </Box>
@@ -4272,15 +4458,16 @@ index 000000000..97628737b
 +    if (isBlock) {
 +      const hasResult = Boolean(content) || isErrored;
 +      return (
-+        <Box flexDirection="column" marginBottom={0} marginLeft={1}>
++        <Box flexDirection="column" marginBottom={0} marginLeft={2}>
 +          <Box
 +            flexDirection="column"
 +            paddingLeft={1}
++            paddingRight={1}
 +            borderStyle="single"
 +            borderTop={false}
 +            borderBottom={false}
 +            borderRight={false}
-+            borderColor={isErrored ? "red" : "gray"}
++            borderColor={accent}
 +          >
 +            {header}
 +            {isErrored ? (
@@ -4300,7 +4487,7 @@ index 000000000..97628737b
 +    }
 +
 +    return (
-+      <Box flexDirection="column" marginBottom={0} marginLeft={1}>
++      <Box flexDirection="column" marginBottom={0} marginLeft={2}>
 +        {header}
 +        {isErrored ? (
 +          <Box paddingLeft={2}>
