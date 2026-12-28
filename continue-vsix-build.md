@@ -176,6 +176,14 @@ npm run package -- --target win32-x64
 Avec le VS Code GUI patché, `gui` doit être construit avant
 `extensions\vscode`, sinon le VSIX peut embarquer une ancienne version du GUI.
 
+⚠️ **Cas du patch 02 (`02-continue-parity-deps.patch`)** : il modifie
+`package.json`/`package-lock.json` de `core`, `gui` et `extensions/cli` (pas
+`extensions/vscode`). Il faut donc refaire `npm ci` dans ces **3 paquets**
+(`core` avec `--include=dev`, puis `gui`, puis `extensions/cli`) et reconstruire
+`core` → `gui` → `cli` → `extensions/vscode` (prepackage/package). Le
+`node_modules` de `extensions/vscode` peut être conservé, mais son bundle et le
+VSIX doivent être reconstruits car ils embarquent `core` et `gui`.
+
 Relancer `npm ci` uniquement dans ces cas:
 
 ```text
@@ -491,7 +499,7 @@ Validation Node **24.15.0** (`/tmp/opencode/node24.15/bin` en PATH local uniquem
 
 ## 6. Node 24
 
-Node 24.15.0 est le runtime de validation recommandé pour l'empilement 01→10:
+Node 24.15.0 est le runtime de validation recommandé pour l'empilement 01→02:
 
 ```cmd
 node --version
