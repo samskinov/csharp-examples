@@ -31,7 +31,7 @@ jobs:
           cd continue
           git checkout 5522c6f44
           git am ../01-continue-improvements.patch
-          git am ../02-continue-audit-fixes.patch
+          git am ../02-continue-parity-deps.patch
           git status --short
 
       - name: Build internal packages

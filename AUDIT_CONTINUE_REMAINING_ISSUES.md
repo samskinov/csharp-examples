@@ -1,24 +1,19 @@
 # Audit post-patch Continue — défauts restants et corrections requises
 
-> **Mise à jour patch 02 audit fixes (2026-12-28)** — Distribution en **2 patchs** :
-> `01-continue-improvements.patch` (consolidé unique : anciens 01→13 **et** ancien
-> protocole strict/Cline, arbre `483fd8acc`, = HEAD `de1fd9fc7`) et
-> `02-continue-audit-fixes.patch` (incrémental, arbre `db1273267`). Le patch 02
-> corrige l’audit : historique fiable (save sur tous les chemins, `pagehide`,
-> statut vérifié, écritures atomiques/sérialisées, migration sessions legacy
-> `session_id`, fallback dernière session), mode texte **par défaut** en GUI
-> (natif seulement sur `onlyUseSystemMessageTools: false`), prompts/exemples/
-> rappels en JSON canonique unique + parseur partagé, `recordToolCallLoop` et
-> messages stalled/invalid partagés, reprise `finish_reason=length` côté GUI,
-> Repository Map avec signatures à la volée via web-tree-sitter sans index,
-> diff `EditFile` avec numéros/stats/bandes/auto-follow, header tâche permanent,
-> thinking fade/shimmer, suppression `useAutoScroll`, CLI tail-first + grouping
-> d’outils, télémétrie opt-in par défaut. Validation Node 24.15 : CLI 1797 /
-> 27 ignorés, GUI 409, VS Code 99, core vitest 1717 + 3 échecs préexistants,
-> Jest ciblés 49, builds/tsc OK, `git am` 01+02 vérifié sur `5522c6f44`
-> (arbres `483fd8acc626d5a4a88bc2708204657fb03fe59e` puis
-> `db1273267fa912741482671044afc858c07d7f96`). Les sections historiques
-> ci-dessous gardent la trace de l’audit 01→12.
+> **Mise à jour patch 02 parité/deps (2026-12-28)** — Distribution en **2 patchs** :
+> `01-continue-improvements.patch` (inchangé, arbre `483fd8acc` = HEAD `de1fd9fc7`)
+> et `02-continue-parity-deps.patch` (incrémental combiné, arbre `178f359d`). Ce
+> 02 inclut les correctifs d’audit précédents + la parité Cline/opencode
+> (CompletionCard, citations, aperçus images, mentions commit/problems/terminal,
+> erreurs typées avec Retry, recherche groupée, working-dir + compaction dans le
+> header, find-in-session Ctrl+F, navigation messages Alt+Up/Down, scroll
+> configurable, thèmes CLI `/theme`, `string-width`/`strip-ansi`, `remark-gfm`)
+> et les mises à jour de deps pure JS (dompurify 3.5.2, react-markdown 10,
+> react-redux 9, minisearch 7.3, mermaid 13, diff 10) sans binaire natif ni script
+> d’installation. Validation Node 24.15 : CLI 1801 / 27 ignorés, GUI 417, VS Code
+> 99, core vitest 1719 + 3 échecs préexistants, Jest ciblés 49, builds/tsc OK,
+> `git am` 01+02 vérifié sur `5522c6f44` (`483fd8acc` puis `178f359d`). Les
+> sections historiques ci-dessous gardent la trace des audits précédents.
 
 Audit du 2026-12-23 sur le checkout `continue/` (HEAD `c6449048e`, empilement
 01→10 appliqué, arbre de travail propre). Audit en lecture seule : aucun code
