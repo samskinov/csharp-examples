@@ -1,21 +1,23 @@
 # Audit post-patch Continue — défauts restants et corrections requises
 
-> **Mise à jour patch 02 (2026-12-23, finale)** — Le schéma de distribution
-> reste à **2 patchs** : `01-continue-improvements.patch` (consolidé unique des
-> anciens 01→13, arbre identique à `712906ab2`) et
-> `02-continue-cline-gui-agent-protocol.patch` (incrémental). Le patch 02 rend
-> le protocole texte strict : en mode agent/plan avec outils, toute réponse en
-> prose est une violation et non une fin ; outil terminal `attempt_completion`,
-> `AskQuestion`, correction dans le même tour, reprise de `continue` sans
-> nouveau tour, détection des annonces/appels répétés, CLI et GUI alignés.
-> Côté GUI : dernière ligne toujours montée, lignes terminées mémoïsées/sans
-> recalcul, sticky user message + scroll-to-message, disclosure persistante
-> par id, markdown streamé non re-parsé, scrollbar overlay VS Code, worker JSON
-> de sessions réutilisable. Validation finale : CLI 1794 passés / 27 ignorés,
-> GUI 406 passés, VS Code 99 passés, core vitest 1711 passés + 3 échecs
-> préexistants, Jest ciblés 49 passés, builds/tsc OK, `git am` 01+02 vérifié
-> sur `5522c6f44` (arbres `22e25ab36142c8db699db202aef61162cda10dd2` puis
-> `483fd8acc626d5a4a88bc2708204657fb03fe59e`). Les sections historiques
+> **Mise à jour patch 02 audit fixes (2026-12-28)** — Distribution en **2 patchs** :
+> `01-continue-improvements.patch` (consolidé unique : anciens 01→13 **et** ancien
+> protocole strict/Cline, arbre `483fd8acc`, = HEAD `de1fd9fc7`) et
+> `02-continue-audit-fixes.patch` (incrémental, arbre `db1273267`). Le patch 02
+> corrige l’audit : historique fiable (save sur tous les chemins, `pagehide`,
+> statut vérifié, écritures atomiques/sérialisées, migration sessions legacy
+> `session_id`, fallback dernière session), mode texte **par défaut** en GUI
+> (natif seulement sur `onlyUseSystemMessageTools: false`), prompts/exemples/
+> rappels en JSON canonique unique + parseur partagé, `recordToolCallLoop` et
+> messages stalled/invalid partagés, reprise `finish_reason=length` côté GUI,
+> Repository Map avec signatures à la volée via web-tree-sitter sans index,
+> diff `EditFile` avec numéros/stats/bandes/auto-follow, header tâche permanent,
+> thinking fade/shimmer, suppression `useAutoScroll`, CLI tail-first + grouping
+> d’outils, télémétrie opt-in par défaut. Validation Node 24.15 : CLI 1797 /
+> 27 ignorés, GUI 409, VS Code 99, core vitest 1717 + 3 échecs préexistants,
+> Jest ciblés 49, builds/tsc OK, `git am` 01+02 vérifié sur `5522c6f44`
+> (arbres `483fd8acc626d5a4a88bc2708204657fb03fe59e` puis
+> `db1273267fa912741482671044afc858c07d7f96`). Les sections historiques
 > ci-dessous gardent la trace de l’audit 01→12.
 
 Audit du 2026-12-23 sur le checkout `continue/` (HEAD `c6449048e`, empilement

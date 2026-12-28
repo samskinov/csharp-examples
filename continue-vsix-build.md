@@ -10,13 +10,14 @@ du CLI (pensés pour les postes derrière un proxy d’entreprise).
 
 | Ordre | Fichier | Contenu |
 |---|---|---|
-| 1 | `01-continue-improvements.patch` | **Patch consolidé unique (anciens 01→13)** : résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, fallback build core, puis hôte VS Code async/workers, cache/async `GlobalContext`/`.continueignore`, clamp des popovers, affichage CLI façon opencode (cartes bordées, thinking `+ Thought`, tools, scrollbar, navigation) |
-| 2 | `02-continue-cline-gui-agent-protocol.patch` | **Patch incrémental** à appliquer après le patch 01 : protocole texte strict en mode agent/plan avec outil terminal `attempt_completion`, reprise dans le même tour et anti-boucle (annonces en prose, `continue`, appels identiques), prompts CLI/GUI alignés, affichage GUI Cline-like (dernière ligne toujours montée, memoïsation des lignes terminées, sticky user message/scroll-to-message, disclosure persistante par id, markdown/streaming déjà figé, scrollbar overlay VS Code, cache du worker JSON de sessions) |
+| 1 | `01-continue-improvements.patch` | **Patch consolidé unique (anciens 01→13 + ancien protocole strict/Cline)** : résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, fallback build core, hôte VS Code async/workers, cache/async `GlobalContext`/`.continueignore`, clamp des popovers, affichage CLI façon opencode (cartes bordées, thinking `+ Thought`, tools, scrollbar, navigation), protocole texte strict avec `attempt_completion`, reprise `continue`, anti-boucle, prompts CLI/GUI alignés et affichage GUI Cline-like (virtualisation, mémoïsation, sticky user, disclosure persistante, markdown figé, scrollbar overlay, worker JSON sessions) |
+| 2 | `02-continue-audit-fixes.patch` | **Patch incrémental** à appliquer après le patch 01 : historique fiable (save sur succès/erreur/abort, save pagehide, statut vérifié, atomicité/sérialisation, migration sessions legacy, fallback dernière session), mode texte par défaut en GUI (natif uniquement si `onlyUseSystemMessageTools: false`), prompts/exemples/rappels en JSON canonique unique, `recordToolCallLoop` et messages partagés CLI/GUI, reprise `finish_reason=length` GUI, Repository Map avec signatures à la volée sans index (web-tree-sitter), diff `EditFile` (numéros/stats/bandes/auto-follow), header tâche permanent (modèle/mode/jauge contexte), thinking fade/shimmer, suppression `useAutoScroll`, CLI tail-first mounting + grouping d’outils/résumé, télémétrie opt-in par défaut |
 
 ⚠️ L’ancien empilement 01→13 a été fusionné dans le seul
 `01-continue-improvements.patch` ; les fichiers 02→12 et 13 ne sont plus distribués.
 Pour une **installation neuve** : appliquer 01 puis 02. Pour un dépôt qui a
-**déjà 01+13 appliqués** (arbre `712906ab2`) : appliquer seulement 02.
+**déjà l’ancien état 01+02 appliqué** (arbre `483fd8acc`, HEAD `de1fd9fc7`) :
+appliquer seulement le nouveau 02.
 
 ⚠️ **Base exacte obligatoire** : les patchs sont générés sur l'état final de
 `main` (commit `5522c6f` — « docs: remove Sign in link… »). **Ne pas utiliser le
@@ -74,25 +75,26 @@ git checkout main
 :: télécharger les 2 patchs depuis ce repo (navigateur OK) :
 ::   raw.githubusercontent.com/samskinov/csharp-examples/main/<fichier>.patch
 git am 01-continue-improvements.patch
-git am 02-continue-cline-gui-agent-protocol.patch
+git am 02-continue-audit-fixes.patch
 :: (secours si git am échoue : git apply -3 <fichier>)
 ```
 
-Si les **anciens patchs 01→13** sont déjà appliqués sur le dépôt (HEAD
-`712906ab2`), ne relancez pas le patch 01 consolidé : appliquez uniquement :
+Si l’ancien état 01→13+protocole strict est déjà appliqué sur le dépôt (arbre
+`483fd8ac`, HEAD `de1fd9fc7`), ne relancez pas le patch 01 consolidé : appliquez
+uniquement :
 
 ```cmd
-git am 02-continue-cline-gui-agent-protocol.patch
+git am 02-continue-audit-fixes.patch
 ```
 
-Si seuls les anciens patchs 01→12 sont appliqués (HEAD `0e8eee737`), repartez de
-la base propre et appliquez le patch 01 consolidé (qui contient désormais aussi
-l’ancien patch 13) puis le patch 02 :
+Si un état plus ancien est appliqué (arbre `22e25ab` / `712906ab2` ou
+`0e8eee737`), repartez de la base propre et appliquez le patch 01 consolidé puis
+le nouveau patch 02 :
 
 ```cmd
 git reset --hard 5522c6f44
 git am 01-continue-improvements.patch
-git am 02-continue-cline-gui-agent-protocol.patch
+git am 02-continue-audit-fixes.patch
 ```
 
 Si un `git am` a été interrompu auparavant, purger l'état résiduel :
@@ -470,23 +472,23 @@ models:
 - Télémétrie : **strictement opt-in** (`CONTINUE_CLI_ENABLE_TELEMETRY=1` +
   endpoint OTel) — rien ne part par défaut.
 
-## Validation finale patch 02 (protocole agent texte + affichage Cline-like)
+## Validation finale patch 02 (correctifs audit : historique, texte strict, repo map, GUI/CLI)
 
-Validation Node 24.22.3 sur `continue/` après les changements du patch 02 :
+Validation Node **24.15.0** (`/tmp/opencode/node24.15/bin` en PATH local uniquement, Node système inchangé) sur `continue/` après les changements :
 
 - `git am` vérifié sur base propre `5522c6f44` : `01-continue-improvements.patch`
-  (1 commit consolidé, arbre `22e25ab36142c8db699db202aef61162cda10dd2`) puis
-  `02-continue-cline-gui-agent-protocol.patch` (arbre final
-  `483fd8acc626d5a4a88bc2708204657fb03fe59e`, identique au HEAD de référence
-  `de1fd9fc7`) ;
+  (1 commit consolidé, arbre `483fd8acc626d5a4a88bc2708204657fb03fe59e` = ancien
+  01+02) puis `02-continue-audit-fixes.patch` (arbre final
+  `db1273267fa912741482671044afc858c07d7f96`) — arbres comparés sha exacts ;
 - `tsc --noEmit` core, CLI, GUI et VS Code : OK ;
-- tests CLI complets : **1794 passés**, 27 ignorés (171 fichiers) ;
-- tests GUI complets : **406 passés** (43 fichiers) ;
+- tests CLI complets : **1797 passés**, 27 ignorés (177 fichiers) ;
+- tests GUI complets : **409 passés** (45 fichiers) ;
 - tests VS Code complets : **99 passés** (9 fichiers) ;
-- tests core `vitest` complets : **1711 passés**, 16 ignorés, 1 todo + les **3 échecs préexistants** connus (`doLoadConfig` ×2, timeout terminal streaming) ;
+- tests core `vitest` complets : **1717 passés**, 16 ignorés, 1 todo + les **3 échecs préexistants** connus (`doLoadConfig` ×2, timeout terminal streaming) ;
 - tests core Jest ciblés `GlobalContext` + `openaiTypeConverters` : **49 passés** ;
 - builds core, GUI (`vite build`), CLI (`esbuild`), extension VS Code (`esbuild`) : OK ;
-- aucun changement de `package.json`/lockfile de dépendances.
+- aucun changement de `package.json`/lockfile de dépendances ;
+- correction : l’historique était déjà sauvegardé après un tour réussi ; le vrai trou était l’absence de save sur erreur/abort/fermeture et les échecs silencieux — corrigé par ce patch.
 
 ## 6. Node 24
 

@@ -1,0 +1,3972 @@
+From 539d2b52ae368250a33aea46fc21362369055ea5 Mon Sep 17 00:00:00 2001
+From: Sam <sam@example.com>
+Date: Mon, 28 Dec 2026 12:51:10 +0100
+Subject: [PATCH] fix(agent,history,repo-map,gui,cli): reliable history,
+ text-only default, on-demand repo map, Cline/opencode parity
+
+---
+ core/config/load.ts                           |   4 +-
+ core/indexing/CodeSnippetsIndex.ts            |  38 +-
+ .../buildSystemMessage.vitest.ts              |  25 +-
+ .../toolCodeblocks/index.ts                   |  26 +-
+ .../toolCodeblocks/parseSystemToolCall.ts     |  25 +-
+ .../parseSystemToolCall.vitest.ts             |  41 ++
+ core/tools/textToolProtocol.ts                | 455 +++++++++++++++++
+ core/tools/toolArgumentValidation.ts          |  22 +-
+ core/tools/toolArgumentValidation.vitest.ts   |   8 +-
+ core/util/agentStreamRecovery.ts              |  61 ++-
+ core/util/agentStreamRecovery.vitest.ts       |  55 ++
+ core/util/generateRepoMap.ts                  | 126 +++--
+ core/util/generateRepoMap.vitest.ts           |  54 ++
+ core/util/history.test.ts                     |  57 ++-
+ core/util/history.ts                          | 122 ++++-
+ .../cli/src/stream/streamChatResponse.ts      |  45 +-
+ extensions/cli/src/tools/textToolMode.ts      | 474 ++----------------
+ extensions/cli/src/ui/TUIChat.tsx             |  34 +-
+ .../ui/components/FullscreenTranscript.tsx    | 140 +++++-
+ .../src/ui/components/StaticChatContent.tsx   |   7 +-
+ .../cli/src/ui/hooks/useMessageRenderer.tsx   |  44 +-
+ .../cli/src/ui/utils/toolGrouping.test.ts     |  59 +++
+ extensions/cli/src/ui/utils/toolGrouping.ts   | 134 +++++
+ .../belowMainInput/ThinkingBlockPeek.tsx      |  66 ++-
+ gui/src/hooks/ParallelListeners.tsx           |  65 ++-
+ gui/src/pages/gui/Chat.tsx                    |   6 +-
+ gui/src/pages/gui/TaskHeader.tsx              |  72 +++
+ .../gui/ToolCallDiv/EditFile.diff.test.ts     |  21 +
+ gui/src/pages/gui/ToolCallDiv/EditFile.tsx    | 311 +++++++++++-
+ gui/src/pages/gui/useAutoScroll.ts            |  61 ---
+ gui/src/redux/thunks/callToolById.ts          |  54 +-
+ gui/src/redux/thunks/session.ts               |   8 +-
+ gui/src/redux/thunks/streamNormalInput.ts     |  44 +-
+ gui/src/redux/thunks/streamResponse.test.ts   |   6 +
+ .../redux/thunks/streamThunkWrapper.test.tsx  |  69 +++
+ gui/src/redux/thunks/streamThunkWrapper.tsx   |  64 ++-
+ .../redux/util/toolDeclarationMode.test.ts    |   7 +-
+ gui/src/redux/util/toolDeclarationMode.ts     |  26 +-
+ 38 files changed, 2128 insertions(+), 808 deletions(-)
+ create mode 100644 core/tools/textToolProtocol.ts
+ create mode 100644 core/util/generateRepoMap.vitest.ts
+ create mode 100644 extensions/cli/src/ui/utils/toolGrouping.test.ts
+ create mode 100644 extensions/cli/src/ui/utils/toolGrouping.ts
+ create mode 100644 gui/src/pages/gui/TaskHeader.tsx
+ create mode 100644 gui/src/pages/gui/ToolCallDiv/EditFile.diff.test.ts
+ delete mode 100644 gui/src/pages/gui/useAutoScroll.ts
+ create mode 100644 gui/src/redux/thunks/streamThunkWrapper.test.tsx
+
+diff --git a/core/config/load.ts b/core/config/load.ts
+index d926b944f..cb03406a8 100644
+--- a/core/config/load.ts
++++ b/core/config/load.ts
+@@ -136,8 +136,10 @@ function loadSerializedConfig(
+     };
+   }
+ 
++  // Privacy-first default for corporate/self-hosted deployments: telemetry is
++  // strictly opt-in (set allowAnonymousTelemetry: true explicitly).
+   if (config.allowAnonymousTelemetry === undefined) {
+-    config.allowAnonymousTelemetry = true;
++    config.allowAnonymousTelemetry = false;
+   }
+ 
+   if (ideSettings.remoteConfigServerUrl) {
+diff --git a/core/indexing/CodeSnippetsIndex.ts b/core/indexing/CodeSnippetsIndex.ts
+index d04eca7ee..fb65c13ba 100644
+--- a/core/indexing/CodeSnippetsIndex.ts
++++ b/core/indexing/CodeSnippetsIndex.ts
+@@ -123,7 +123,7 @@ export class CodeSnippetsCodebaseIndex implements CodebaseIndex {
+     });
+   }
+ 
+-  private getSnippetsFromMatch(match: Parser.QueryMatch): SnippetChunk {
++  private static getSnippetsFromMatch(match: Parser.QueryMatch): SnippetChunk {
+     const bodyTypesToTreatAsSignatures = [
+       "interface_declaration", // TypeScript, Java
+       "struct_item", // Rust
+@@ -179,7 +179,7 @@ export class CodeSnippetsCodebaseIndex implements CodebaseIndex {
+     return { title, content, signature, startLine, endLine };
+   }
+ 
+-  async getSnippetsInFile(
++  private static async getSnippetsInFileStatic(
+     filepath: string,
+     contents: string,
+   ): Promise<SnippetChunk[]> {
+@@ -205,7 +205,39 @@ export class CodeSnippetsCodebaseIndex implements CodebaseIndex {
+       return [];
+     }
+ 
+-    return matches.map(this.getSnippetsFromMatch);
++    return matches.map(CodeSnippetsCodebaseIndex.getSnippetsFromMatch);
++  }
++
++  async getSnippetsInFile(
++    filepath: string,
++    contents: string,
++  ): Promise<SnippetChunk[]> {
++    return CodeSnippetsCodebaseIndex.getSnippetsInFileStatic(filepath, contents);
++  }
++
++  /**
++   * On-demand signatures for a file via tree-sitter (no embeddings, no
++   * SQLite): used by the repository map when codebase indexing is disabled.
++   */
++  static async getSignaturesInFile(
++    filepath: string,
++    contents: string,
++  ): Promise<string[]> {
++    try {
++      const snippets =
++        await CodeSnippetsCodebaseIndex.getSnippetsInFileStatic(
++          filepath,
++          contents,
++        );
++      return snippets
++        .map((snippet) => snippet.signature)
++        .filter(
++          (signature): signature is string =>
++            typeof signature === "string" && signature.trim().length > 0,
++        );
++    } catch {
++      return [];
++    }
+   }
+ 
+   async *update(
+diff --git a/core/tools/systemMessageTools/toolCodeblocks/buildSystemMessage.vitest.ts b/core/tools/systemMessageTools/toolCodeblocks/buildSystemMessage.vitest.ts
+index 4742559ef..cdb83ff41 100644
+--- a/core/tools/systemMessageTools/toolCodeblocks/buildSystemMessage.vitest.ts
++++ b/core/tools/systemMessageTools/toolCodeblocks/buildSystemMessage.vitest.ts
+@@ -26,7 +26,8 @@ describe("createSystemMessageExampleCall", () => {
+     );
+     expect(result).includes("Use this tool to test things");
+     expect(result).includes("```tool");
+-    expect(result).includes("TOOL_NAME: test_tool");
++    expect(result).includes('{"name":"test_tool","arguments":{}}');
++    expect(result).not.toContain("TOOL_NAME:");
+     expect(result).includes("```");
+   });
+ 
+@@ -42,12 +43,10 @@ describe("createSystemMessageExampleCall", () => {
+ 
+     expect(result).includes("Use this tool to test things");
+     expect(result).includes("```tool");
+-    expect(result).includes("TOOL_NAME: test_tool");
+-    expect(result).includes("BEGIN_ARG: arg1");
+-    expect(result).includes("value1");
+-    expect(result).includes("END_ARG");
+-    expect(result).includes("BEGIN_ARG: arg2");
+-    expect(result).includes("value2");
++    expect(result).includes(
++      '{"name":"test_tool","arguments":{"arg1":"value1","arg2":"value2"}}',
++    );
++    expect(result).not.toContain("BEGIN_ARG:");
+   });
+ 
+   it("handles multiline arg values correctly", () => {
+@@ -58,9 +57,8 @@ describe("createSystemMessageExampleCall", () => {
+       [["arg1", multilineValue]],
+     );
+ 
+-    expect(result).includes("BEGIN_ARG: arg1");
+-    expect(result).includes(multilineValue);
+-    expect(result).includes("END_ARG");
++    expect(result).includes(`"arg1":"value\\nwith\\nmultiple\\nlines"`);
++    expect(result).not.toContain("BEGIN_ARG:");
+   });
+ });
+ 
+@@ -193,9 +191,10 @@ describe("generateToolsSystemMessage", () => {
+     expect(hasDynamicToolsSection).toBe(true);
+ 
+     // Dynamic definitions should not duplicate tools that already have predefined messages.
+-    expect(result.match(/TOOL_NAME: tool_with_description/g)?.length ?? 0).toBe(
+-      1,
+-    );
++    expect(
++      result.match(/"name":"tool_with_description"/g)?.length ?? 0,
++    ).toBe(1);
++    expect(result).not.toContain("TOOL_NAME: tool_with_description");
+   });
+ 
+   it("includes example tool definition and call", () => {
+diff --git a/core/tools/systemMessageTools/toolCodeblocks/index.ts b/core/tools/systemMessageTools/toolCodeblocks/index.ts
+index 811541620..0b38a206f 100644
+--- a/core/tools/systemMessageTools/toolCodeblocks/index.ts
++++ b/core/tools/systemMessageTools/toolCodeblocks/index.ts
+@@ -93,7 +93,7 @@ Do not mix planning narration with tool calls; prose is allowed only alongside a
+ 3. You may emit several tool blocks in one response when the calls are independent read-only operations. Emit write or edit calls one at a time.
+ 4. All tool code blocks MUST be at the end of your response. Stop immediately after the last closing fence.
+ 5. Do NOT wrap tool calls in XML tags like <tool_call> or <function=...>.
+-6. Use the canonical JSON format {"name","arguments"} inside a \`\`\`tool fence. Legacy TOOL_NAME/BEGIN_ARG is accepted only as fallback.
++6. Use the canonical JSON format {"name","arguments"} inside a \`\`\`tool fence.
+ 7. Do NOT invent tools that are not listed above.
+ 8. If the user's request can be addressed with a listed tool, use it rather than guessing.
+ 9. Do not perform actions with hypothetical files. Use tools to find relevant files.
+@@ -116,14 +116,7 @@ END_ARG
+ 
+   exampleDynamicToolCall = `
+ \`\`\`tool
+-TOOL_NAME: example_tool
+-BEGIN_ARG: arg_1
+-The value
+-of arg 1
+-END_ARG
+-BEGIN_ARG: arg_2
+-3
+-END_ARG
++{"name":"example_tool","arguments":{"arg_1":"The value of arg 1","arg_2":3}}
+ \`\`\``.trim();
+ 
+   createSystemMessageExampleCall(
+@@ -131,18 +124,9 @@ END_ARG
+     prefix: string,
+     exampleArgs: Array<[string, string | number]> = [],
+   ) {
+-    let callExample = `\`\`\`tool
+-TOOL_NAME: ${toolName}`;
+-
+-    // Add each argument dynamically
+-    for (const [argName, argValue] of exampleArgs) {
+-      callExample += `
+-BEGIN_ARG: ${argName}
+-${argValue}
+-END_ARG`;
+-    }
+-
+-    callExample += `
++    const args = Object.fromEntries(exampleArgs);
++    const callExample = `\`\`\`tool
++${JSON.stringify({ name: toolName, arguments: args })}
+ \`\`\``;
+ 
+     return `${prefix.trim()}
+diff --git a/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.ts b/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.ts
+index f05d52719..2d06791a8 100644
+--- a/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.ts
++++ b/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.ts
+@@ -42,16 +42,23 @@ function handleJsonToolChunk(
+ ): ToolCallDelta | undefined {
+   state.jsonBuffer = (state.jsonBuffer ?? "") + chunk;
+   const buffer = state.jsonBuffer;
+-  // Closing fence is a standalone ``` line; JSON itself always escapes newlines.
+-  const closing = buffer.search(/(?:^|\n)```(?:\n|$)/);
+-  if (closing === -1) {
+-    return undefined;
++  // Same fence rule as the shared text-tool parser: try each ``` candidate
++  // until the JSON body parses, so literal ``` inside patch/string arguments
++  // does not prematurely close the tool block.
++  let searchFrom = 0;
++  while (true) {
++    const closing = buffer.indexOf("```", searchFrom);
++    if (closing === -1) {
++      return undefined;
++    }
++    const body = buffer.slice(0, closing).trim();
++    const parsed = parseJsonToolCall(body);
++    if (parsed) {
++      state.done = true;
++      return createDelta(parsed.name, parsed.arguments, state.toolCallId);
++    }
++    searchFrom = closing + 3;
+   }
+-  const body = buffer.slice(0, closing).trim();
+-  state.done = true;
+-  const parsed = parseJsonToolCall(body);
+-  if (!parsed) return undefined;
+-  return createDelta(parsed.name, parsed.arguments, state.toolCallId);
+ }
+ 
+ export function handleToolCallBuffer(
+diff --git a/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.vitest.ts b/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.vitest.ts
+index 95fae25b6..a16f10552 100644
+--- a/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.vitest.ts
++++ b/core/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall.vitest.ts
+@@ -279,3 +279,44 @@ describe("handleToolCallBuffer", () => {
+     });
+   });
+ });
++
++describe("handleToolCallBuffer canonical JSON protocol", () => {
++  function freshState(): ToolCallParseState {
++    const state = getInitialToolCallParseState();
++    state.currentLineIndex = 1;
++    return state;
++  }
++
++  it("parses a canonical ```tool JSON block", () => {
++    const state = freshState();
++    handleToolCallBuffer(
++      '{"name":"read_file","arguments":{"filepath":"a.ts"}}',
++      state,
++    );
++    handleToolCallBuffer("\n", state);
++    const result = handleToolCallBuffer("```", state);
++    expect(result).toEqual({
++      type: "function",
++      function: {
++        name: "read_file",
++        arguments: '{"filepath":"a.ts"}',
++      },
++      id: expect.any(String),
++    });
++    expect(state.done).toBe(true);
++  });
++
++  it("keeps parsing when the JSON body contains triple backticks", () => {
++    const state = freshState();
++    handleToolCallBuffer(
++      '{"name":"write_file","arguments":{"content":"```md\\nhello\\n```"}}',
++      state,
++    );
++    handleToolCallBuffer("\n", state);
++    const result = handleToolCallBuffer("```", state);
++    expect(result?.function?.name).toBe("write_file");
++    expect(JSON.parse(result?.function?.arguments ?? "{}")).toEqual({
++      content: "```md\nhello\n```",
++    });
++  });
++});
+diff --git a/core/tools/textToolProtocol.ts b/core/tools/textToolProtocol.ts
+new file mode 100644
+index 000000000..8652bd01a
+--- /dev/null
++++ b/core/tools/textToolProtocol.ts
+@@ -0,0 +1,455 @@
++/**
++ * Canonical text-tool protocol parser shared by the CLI and the GUI (final
++ * reply parsing), plus the streaming-safe display stripper.
++ *
++ * Canonical format: a single fenced ```tool block containing one JSON object
++ * {"name":"...","arguments":{...}}. Legacy TOOL_NAME/BEGIN_ARG and XML shapes
++ * remain accepted as parser fallbacks only.
++ */
++import {
++  resolveToolName,
++  sanitizeToolName,
++  tryParseToolArguments,
++} from "./toolCallSanitization.js";
++
++export const TEXT_TOOL_FENCE = "tool";
++
++export interface ParsedTextToolCall {
++  id: string;
++  name: string;
++  arguments: Record<string, any>;
++}
++
++/**
++ * Extracts tool calls from a completed reply written in text tool mode.
++ * Recognizes fences of the form ```tool ... ``` (and tolerates ```json ...
++ * ``` when the body parses to a {name, arguments} object whose name is a
++ * known tool). Unknown names and non-JSON blocks are left alone.
++ */
++export function extractToolCallsFromText(
++  content: string,
++  allowedToolNames: Set<string>,
++): {
++  toolCalls: ParsedTextToolCall[];
++  hasToolCalls: boolean;
++  parseErrors: string[];
++  displayContent: string;
++} {
++  const toolCalls: ParsedTextToolCall[] = [];
++  const parseErrors: string[] = [];
++  const protocolRanges: Array<{ start: number; end: number }> = [];
++  const allowedNames = Array.from(allowedToolNames);
++
++  const addToolCall = (
++    rawName: string,
++    rawArguments: Record<string, any>,
++    sourceStart?: number,
++    sourceEnd?: number,
++    explicitId?: string,
++  ) => {
++    const name =
++      resolveToolName(rawName, allowedNames) ??
++      (allowedToolNames.has(rawName) ? rawName : undefined);
++    if (!name) {
++      parseErrors.push(`Unknown tool "${rawName.trim()}"`);
++      return;
++    }
++    if (
++      sourceStart !== undefined &&
++      sourceEnd !== undefined &&
++      protocolRanges.some(
++        ({ start, end }) => sourceStart >= start && sourceStart < end,
++      )
++    ) {
++      return;
++    }
++    toolCalls.push({
++      id: explicitId || `text_tool_call_${toolCalls.length}`,
++      name,
++      arguments: rawArguments,
++    });
++    if (sourceStart !== undefined && sourceEnd !== undefined) {
++      protocolRanges.push({ start: sourceStart, end: sourceEnd });
++    }
++  };
++
++  const addFromParsed = (
++    parsed: any,
++    sourceStart?: number,
++    sourceEnd?: number,
++    requireToolShape = true,
++  ) => {
++    const name =
++      typeof parsed?.name === "string"
++        ? parsed.name
++        : typeof parsed?.tool_name === "string"
++          ? parsed.tool_name
++          : typeof parsed?.toolName === "string"
++            ? parsed.toolName
++            : typeof parsed?.tool === "string"
++              ? parsed.tool
++              : typeof parsed?.function === "string"
++                ? parsed.function
++                : undefined;
++    if (!name) {
++      if (requireToolShape) {
++        parseErrors.push("Tool call is missing a name");
++      }
++      return;
++    }
++
++    let args =
++      parsed?.arguments ?? parsed?.args ?? parsed?.parameters ?? parsed?.params;
++    if (typeof args === "string") {
++      try {
++        args = JSON.parse(args);
++      } catch {
++        parseErrors.push(`Arguments for "${name}" are not valid JSON`);
++        return;
++      }
++    }
++    if (args === null || args === undefined) {
++      args = {};
++    }
++    if (typeof args !== "object" || Array.isArray(args)) {
++      parseErrors.push(`Arguments for "${name}" must be a JSON object`);
++      return;
++    }
++    addToolCall(
++      name,
++      args,
++      sourceStart,
++      sourceEnd,
++      typeof parsed?.id === "string" ? parsed.id : undefined,
++    );
++  };
++
++  // Parse a fenced block. Returns false when the body is not valid yet, so
++  // the caller can extend the candidate to the next closing fence. This is
++  // required for ApplyPatch/Write payloads that themselves contain ``` code
++  // blocks: the first closing fence is inside the JSON string, not the end of
++  // the tool block.
++  const addFromFence = (
++    info: string,
++    body: string,
++    sourceStart: number,
++    sourceEnd: number,
++  ): boolean => {
++    if (info === "tool" && /(?:tool_name|TOOL_NAME)/i.test(body)) {
++      const nameMatch = body.match(
++        /(?:TOOL_NAME|tool_name)\s*:?\s*\n?\s*([^\n]+)/i,
++      );
++      if (!nameMatch?.[1]) {
++        return false;
++      }
++      const name = nameMatch[1].trim();
++      const args: Record<string, any> = {};
++      const argRegex = /BEGIN_ARG:\s*([^\n]+)\n([\s\S]*?)\nEND_ARG/gi;
++      let argMatch: RegExpExecArray | null;
++      while ((argMatch = argRegex.exec(body)) !== null) {
++        const key = argMatch[1].trim();
++        const value = argMatch[2].trim();
++        try {
++          args[key] = JSON.parse(value);
++        } catch {
++          args[key] = value;
++        }
++      }
++      addToolCall(name, args, sourceStart, sourceEnd);
++      return true;
++    }
++
++    const parsed = tryParseToolArguments(body);
++    if (!parsed) {
++      return false;
++    }
++    addFromParsed(parsed, sourceStart, sourceEnd, info === "tool");
++    return true;
++  };
++
++  const fenceStartRegex = /```([^\n`]*)\n/g;
++  let scanFrom = 0;
++  while (true) {
++    fenceStartRegex.lastIndex = scanFrom;
++    const start = fenceStartRegex.exec(content);
++    if (!start) {
++      break;
++    }
++
++    const info = (start[1] ?? "").trim().toLowerCase();
++    const bodyStart = start.index + start[0].length;
++    if (info !== TEXT_TOOL_FENCE && info !== "json") {
++      scanFrom = bodyStart;
++      continue;
++    }
++
++    let handled = false;
++    let closeFrom = bodyStart;
++    while (true) {
++      const close = content.indexOf("```", closeFrom);
++      if (close === -1) {
++        break;
++      }
++      const body = content.slice(bodyStart, close).trim();
++      if (addFromFence(info, body, start.index, close + 3)) {
++        handled = true;
++        scanFrom = close + 3;
++        break;
++      }
++      closeFrom = close + 3;
++    }
++
++    if (!handled) {
++      if (info === "tool") {
++        parseErrors.push("Malformed text tool call block");
++      }
++      // Malformed block: resume after its opening so a valid nested or
++      // following tool block can still be recovered.
++      scanFrom = bodyStart;
++    }
++  }
++
++  // Some models omit the fence entirely and return only the JSON object.
++  const bareJson = content.trim();
++  if (bareJson.startsWith("{") && bareJson.endsWith("}")) {
++    try {
++      addFromParsed(JSON.parse(bareJson), 0, content.length, false);
++    } catch {
++      // Not a single JSON object; ignore.
++    }
++  }
++
++  // Legacy Continue format: <tool>{"name": "...", "arguments": {...}}</tool>
++  const legacyToolRegex = /<tool>([\s\S]*?)<\/tool>/gi;
++  for (const match of content.matchAll(legacyToolRegex)) {
++    try {
++      addFromParsed(
++        JSON.parse((match[1] ?? "").trim()),
++        match.index,
++        match.index + match[0].length,
++      );
++    } catch {
++      parseErrors.push("Malformed <tool> block");
++    }
++  }
++
++  // Fallback for models that ignore the fence instruction and emit their
++  // native XML syntax (GLM: <arg_key>/<arg_value>, Qwen: <parameter=...>).
++  const xmlToolCallRegex = /<tool_call>([\s\S]*?)<\/tool_call>/gi;
++  for (const match of content.matchAll(xmlToolCallRegex)) {
++    const body = (match[1] ?? "").trim();
++    const name = sanitizeToolName(body);
++    if (!name) {
++      continue;
++    }
++
++    const args = tryParseToolArguments(body);
++    if (!args) {
++      parseErrors.push(`Malformed XML arguments for "${name}"`);
++      continue;
++    }
++    addToolCall(
++      name,
++      args,
++      match.index,
++      match.index + match[0].length,
++    );
++  }
++
++  // VS Code/system-tool style and weaker providers sometimes emit the
++  // TOOL_NAME/BEGIN_ARG format without a surrounding fence.
++  const bareToolRegex = /(?:^|\n)TOOL_NAME:\s*([^\n]+)[\s\S]*?(?:```|$)/gi;
++  for (const match of content.matchAll(bareToolRegex)) {
++    if (
++      protocolRanges.some(
++        ({ start, end }) =>
++          (match.index ?? 0) >= start && (match.index ?? 0) < end,
++      )
++    ) {
++      continue;
++    }
++    const name = match[1].trim();
++    const args: Record<string, any> = {};
++    const argRegex = /BEGIN_ARG:\s*([^\n]+)\n([\s\S]*?)\nEND_ARG/gi;
++    let argMatch: RegExpExecArray | null;
++    while ((argMatch = argRegex.exec(match[0])) !== null) {
++      const key = argMatch[1].trim();
++      const value = argMatch[2].trim();
++      try {
++        args[key] = JSON.parse(value);
++      } catch {
++        args[key] = value;
++      }
++    }
++    addToolCall(
++      name,
++      args,
++      match.index,
++      (match.index ?? 0) + match[0].length,
++    );
++  }
++
++  const displayContent = stripTextToolProtocol(content);
++  return {
++    toolCalls,
++    hasToolCalls: toolCalls.length > 0,
++    parseErrors,
++    displayContent,
++  };
++}
++
++export function stripTextToolProtocol(content: string): string {
++  const ranges: Array<{ start: number; end: number }> = [];
++  const fenceRegex = /```([^\n`]*)(?:\r?\n|$)/g;
++  const findFence = (from: number): RegExpExecArray | null => {
++    fenceRegex.lastIndex = from;
++    return fenceRegex.exec(content);
++  };
++  const isToolLikeFence = (info: string) =>
++    info === TEXT_TOOL_FENCE ||
++    info.startsWith("tool") ||
++    info === "json";
++
++  let cursor = 0;
++  while (cursor < content.length) {
++    const open = findFence(cursor);
++    if (!open) break;
++    const info = (open[1] ?? "").trim().toLowerCase();
++    if (!isToolLikeFence(info)) {
++      // Skip ordinary code fences, but continue scanning after this marker.
++      cursor = open.index + 3;
++      continue;
++    }
++    if (info === "json") {
++      // Only strip JSON fences when the body is a tool-call object.
++      const bodyStart = open.index + open[0].length;
++      const close = findFence(bodyStart);
++      if (!close) {
++        cursor = bodyStart;
++        continue;
++      }
++      const body = content.slice(bodyStart, close.index).trim();
++      const parsed = tryParseToolArguments(body);
++      const hasToolShape =
++        parsed &&
++        typeof parsed === "object" &&
++        ("name" in parsed ||
++          "tool_name" in parsed ||
++          "toolName" in parsed ||
++          "tool" in parsed ||
++          "function" in parsed);
++      if (!hasToolShape) {
++        cursor = close.index + 3;
++        continue;
++      }
++      ranges.push({ start: open.index, end: close.index + 3 });
++      cursor = close.index + 3;
++      continue;
++    }
++
++    const bodyStart = open.index + open[0].length;
++    let searchFrom = bodyStart;
++    let handled = false;
++    while (true) {
++      const close = findFence(searchFrom);
++      if (!close) {
++        // Unclosed/malformed ```tool block: hide through the end.
++        ranges.push({ start: open.index, end: content.length });
++        cursor = content.length;
++        handled = true;
++        break;
++      }
++      const closeInfo = (close[1] ?? "").trim().toLowerCase();
++      const body = content.slice(bodyStart, close.index).trim();
++      const parsed = tryParseToolArguments(body);
++      const hasToolShape =
++        parsed &&
++        typeof parsed === "object" &&
++        ("name" in parsed ||
++          "tool_name" in parsed ||
++          "toolName" in parsed ||
++          "tool" in parsed ||
++          "function" in parsed);
++      const hasLegacyShape = /(?:TOOL_NAME|tool_name)\s*:/.test(body);
++
++      if (closeInfo === "") {
++        // Normal closing fence (optionally followed by whitespace).
++        ranges.push({ start: open.index, end: close.index + 3 });
++        cursor = close.index + 3;
++        handled = true;
++        break;
++      }
++      if (
++        isToolLikeFence(closeInfo) &&
++        (hasToolShape || hasLegacyShape || closeInfo.startsWith("tool"))
++      ) {
++        // Malformed concatenated output: "```tool ... ```tool ..." where
++        // the same fence closes the previous block and opens the next one.
++        ranges.push({ start: open.index, end: close.index });
++        cursor = close.index;
++        handled = true;
++        break;
++      }
++      searchFrom = close.index + 3;
++    }
++    if (!handled) {
++      cursor = bodyStart;
++    }
++  }
++
++  let stripped = content;
++  for (const range of ranges.sort((a, b) => b.start - a.start)) {
++    stripped = stripped.slice(0, range.start) + stripped.slice(range.end);
++  }
++
++  stripped = stripped
++    .replace(/<tool>[\s\S]*?<\/tool>/gi, "")
++    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
++    .replace(
++      /(?:^|\n)TOOL_NAME:\s*[^\n]+(?:\r?\nBEGIN_ARG:[\s\S]*?\r?\nEND_ARG)+/gi,
++      "",
++    );
++
++  // Never leak late malformed protocol fragments into the transcript.
++  const rawMarker = stripped.search(/```tool\b|<tool_call>/i);
++  if (rawMarker >= 0) {
++    stripped = stripped.slice(0, rawMarker);
++  }
++  const bareToolLine = stripped.search(/(?:^|\n)\s*(?:TOOL_NAME|BEGIN_ARG)\s*:/i);
++  if (bareToolLine >= 0) {
++    stripped = stripped.slice(0, bareToolLine);
++  }
++
++  return stripped.replace(/\n{3,}/g, "\n\n").trim();
++}
++
++export function getStreamingSafeText(content: string): string {
++  if (!content) return "";
++  // Fast path for normal answers (no potential tool protocol marker).
++  if (
++    !content.includes("```") &&
++    !content.includes("<tool") &&
++    !content.includes("TOOL_NAME") &&
++    !content.includes("BEGIN_ARG")
++  ) {
++    return content;
++  }
++
++  const stripped = stripTextToolProtocol(content);
++  let cut = stripped.length;
++
++  // Any remaining protocol marker means an unclosed block: hide it entirely
++  // from the live preview (including concatenated ```tool```tool bursts).
++  const markerIndexes = [
++    stripped.search(/```tool\b/i),
++    stripped.search(/```json\s*\{\s*"(?:name|tool_name|toolName|arguments)"/i),
++    stripped.search(/<tool(?:_call)?>/i),
++    stripped.search(/(?:^|\n)\s*(?:TOOL_NAME|BEGIN_ARG)\s*:/i),
++  ].filter((index) => index >= 0);
++  if (markerIndexes.length > 0) {
++    cut = Math.min(cut, ...markerIndexes);
++  }
++
++  return stripped.slice(0, cut);
++}
++
+diff --git a/core/tools/toolArgumentValidation.ts b/core/tools/toolArgumentValidation.ts
+index ea694e64e..a3d1e1114 100644
+--- a/core/tools/toolArgumentValidation.ts
++++ b/core/tools/toolArgumentValidation.ts
+@@ -145,18 +145,20 @@ function exampleArgumentsObject(tool: Tool): Record<string, any> {
+ }
+ 
+ /**
+- * The GUI parses the TOOL_NAME/BEGIN_ARG/END_ARG codeblock format (see
+- * SystemMessageToolCodeblocksFramework) when text tool mode is active. Native
+- * mode keeps the API's function-calling format, so the reminder must not
+- * prescribe a text block there.
++ * The GUI and CLI both parse the canonical text-tool format: a single fenced
++ * ```tool block containing `{"name":"...","arguments":{...}}`. Legacy
++ * TOOL_NAME/BEGIN_ARG remains accepted only as a parser fallback and is never
++ * taught in prompts or error reminders.
+  */
+ function formatSystemToolExample(tool: Tool): string[] {
+-  const lines = ["```tool", `TOOL_NAME: ${tool.function.name}`];
+-  for (const [key, value] of exampleArguments(tool)) {
+-    lines.push(`BEGIN_ARG: ${key}`, JSON.stringify(value), "END_ARG");
+-  }
+-  lines.push("```");
+-  return lines;
++  return [
++    "```tool",
++    JSON.stringify({
++      name: tool.function.name,
++      arguments: exampleArgumentsObject(tool),
++    }),
++    "```",
++  ];
+ }
+ 
+ export type ToolReminderFormat = "native" | "text";
+diff --git a/core/tools/toolArgumentValidation.vitest.ts b/core/tools/toolArgumentValidation.vitest.ts
+index b8ec23a27..e82cfca8e 100644
+--- a/core/tools/toolArgumentValidation.vitest.ts
++++ b/core/tools/toolArgumentValidation.vitest.ts
+@@ -113,9 +113,11 @@ describe("validateToolArguments", () => {
+     });
+ 
+     const textReminder = buildToolUsageReminder(testTool, "text");
+-    expect(textReminder).toContain("TOOL_NAME: TestTool");
+-    expect(textReminder).toContain("BEGIN_ARG: filepath");
+-    expect(textReminder).toContain("END_ARG");
++    expect(textReminder).toContain(
++      '{"name":"TestTool","arguments":{"filepath":"path/to/file.ts"}}',
++    );
++    expect(textReminder).not.toContain("TOOL_NAME:");
++    expect(textReminder).not.toContain("BEGIN_ARG");
+ 
+     const nativeReminder = buildToolUsageReminder(testTool, "native");
+     expect(nativeReminder).toContain("Example arguments (JSON)");
+diff --git a/core/util/agentStreamRecovery.ts b/core/util/agentStreamRecovery.ts
+index a93849565..a20d5a190 100644
+--- a/core/util/agentStreamRecovery.ts
++++ b/core/util/agentStreamRecovery.ts
+@@ -10,12 +10,16 @@ export type AgentStreamRecoveryReason =
+   | "tool-announcement"
+   | "ambiguous-after-tools"
+   | "invalid-tool-call"
+-  | "protocol-violation";
++  | "protocol-violation"
++  | "incomplete-finish";
+ 
+ export const MAX_AMBIGUOUS_RESPONSE_RECOVERIES = 2;
+ 
+ /** Strict text/native protocol: a turn may never end on prose alone. */
+ export const MAX_PROTOCOL_RECOVERIES = 2;
++
++/** finish_reason=length/max_tokens is retried like the CLI's truncated stream. */
++export const MAX_INCOMPLETE_FINISH_RECOVERIES = 3;
+ export const ATTEMPT_COMPLETION_TOOL_NAME = "attempt_completion";
+ export const PROTOCOL_STALLED_MESSAGE =
+   'The model did not emit a valid tool call after automatic protocol recovery. The task remains incomplete; type "continue" to retry the pending action instead of starting a new plan.';
+@@ -42,6 +46,50 @@ export function buildProtocolReminder(
+   return '[Protocol] Reply with at least one fenced ```tool block. Body: {"name":"...","arguments":{...}}. To finish, call attempt_completion with {"result":"..."}; to ask the user, call AskQuestion. Never end an agent turn with prose alone.';
+ }
+ 
++function previousOutputSection(previousOutput?: string): string {
++  const previous = (previousOutput ?? "").trim();
++  const clipped =
++    previous.length > 4000 ? `${previous.slice(0, 4000)}…` : previous;
++  return clipped
++    ? `\n\nYour previous response (do not repeat its plan; act on it now):\n<previous_response>\n${clipped}\n</previous_response>`
++    : "";
++}
++
++/**
++ * Correction used when the provider stopped mid-answer (finish_reason=length,
++ * max_tokens, content_filter, …). Shared by the GUI recovery loop so a cut-off
++ * turn is continued instead of turning into a non-retryable error dialog.
++ */
++export function buildIncompleteFinishCorrection(params: {
++  previousOutput?: string;
++  attempt?: number;
++  finishReason?: string;
++}): string {
++  const attempt = params.attempt ?? 1;
++  const reason = finishReasonLabel(params.finishReason ?? "length");
++  const prior = previousOutputSection(params.previousOutput);
++  return `[ERROR] Your previous response was cut off before it finished (finish_reason=${reason}). This is continuation attempt ${attempt}. Continue exactly from where you stopped; do not repeat what you already wrote.${prior}`;
++}
++
++/** Shared invalid text-tool-call prefix used by both CLI and GUI. */
++export function buildInvalidToolCallCorrection(params: {
++  format?: "native" | "json" | "tool-name";
++  previousOutput?: string;
++  attempt?: number;
++  repeatedAnnouncement?: boolean;
++  detail?: string;
++}): string {
++  const detail = params.detail?.trim() ? `: ${params.detail.trim()}` : "";
++  return `[ERROR] The previous text tool call was not executed because it was invalid${detail}. ${buildProtocolCorrection(
++    {
++      format: params.format,
++      previousOutput: params.previousOutput,
++      attempt: params.attempt,
++      repeatedAnnouncement: params.repeatedAnnouncement,
++    },
++  )}`;
++}
++
+ export function buildProtocolCorrection(params: {
+   format?: "native" | "json" | "tool-name";
+   previousOutput?: string;
+@@ -270,6 +318,14 @@ export function classifyAgentStreamTerminalResult(params: {
+   if (params.aborted) {
+     return { kind: "cancelled" };
+   }
++  // A truncated provider answer (finish_reason=length, max_tokens, …) must be
++  // continued instead of accepted: even a partial tool call may be cut off.
++  if (params.finishReason && isIncompleteFinishReason(params.finishReason)) {
++    if (params.recoveryCount >= MAX_INCOMPLETE_FINISH_RECOVERIES) {
++      return { kind: "incomplete" };
++    }
++    return { kind: "recover", reason: "incomplete-finish" };
++  }
+   if (params.hasToolCalls) {
+     return { kind: "tool_calls" };
+   }
+@@ -346,6 +402,8 @@ export function recoveryInstruction(
+       return "[System] The previous response was interrupted while reasoning and contained no final answer. Provide your final answer now, concisely, without a long new reasoning pass.";
+     case "protocol-violation":
+       return buildProtocolCorrection({ format, previousOutput: "" });
++    case "incomplete-finish":
++      return "[System] The previous response was cut off before it finished. Continue exactly from where you stopped; do not repeat what you already wrote.";
+     case "empty":
+     default:
+       return "[System] The previous response contained no final answer. Continue useful work or provide the final answer now.";
+@@ -411,6 +469,7 @@ export function isRetryableStreamError(error: unknown): boolean {
+     lower.includes("socket hang up") ||
+     lower.includes("econnreset") ||
+     lower.includes("stream idle") ||
++    lower.includes("finish_reason=") ||
+     lower.includes("connection closed") ||
+     lower.includes("connection aborted") ||
+     lower.includes("broken pipe") ||
+diff --git a/core/util/agentStreamRecovery.vitest.ts b/core/util/agentStreamRecovery.vitest.ts
+index 96f059382..89e4fb9e8 100644
+--- a/core/util/agentStreamRecovery.vitest.ts
++++ b/core/util/agentStreamRecovery.vitest.ts
+@@ -1,6 +1,8 @@
+ import { describe, expect, it } from "vitest";
+ 
+ import {
++  buildIncompleteFinishCorrection,
++  buildInvalidToolCallCorrection,
+   buildProtocolCorrection,
+   buildProtocolReminder,
+   classifyAgentStreamTerminalResult,
+@@ -9,6 +11,7 @@ import {
+   isAttemptCompletionToolName,
+   isIncompleteFinishReason,
+   looksLikeToolAnnouncement,
++  MAX_INCOMPLETE_FINISH_RECOVERIES,
+   MAX_PROTOCOL_RECOVERIES,
+   recordAnnouncement,
+   recordToolCallLoop,
+@@ -194,3 +197,55 @@ describe("strict text tool protocol (arbitrary prose, no regex gating)", () => {
+     expect(different.count).toBe(1);
+   });
+ });
++
++describe("incomplete finish (finish_reason=length) recovery", () => {
++  it("recovers truncated provider answers before declaring the turn complete", () => {
++    expect(
++      classifyAgentStreamTerminalResult({
++        visibleOutput: "Partial answer that was cut off",
++        sawReasoning: false,
++        hasToolCalls: false,
++        hasUsefulToolWork: false,
++        aborted: false,
++        recoveryCount: 0,
++        finishReason: "length",
++        strictProtocol: true,
++        hasToolsAvailable: true,
++      }),
++    ).toEqual({ kind: "recover", reason: "incomplete-finish" });
++  });
++
++  it("bounds finish_reason=length recoveries", () => {
++    expect(
++      classifyAgentStreamTerminalResult({
++        visibleOutput: "Still cut off",
++        sawReasoning: false,
++        hasToolCalls: false,
++        hasUsefulToolWork: false,
++        aborted: false,
++        recoveryCount: MAX_INCOMPLETE_FINISH_RECOVERIES,
++        finishReason: "length",
++      }),
++    ).toEqual({ kind: "incomplete" });
++  });
++
++  it("builds shared incomplete-finish and invalid-tool corrections", () => {
++    const truncated = buildIncompleteFinishCorrection({
++      previousOutput: "first part",
++      attempt: 2,
++      finishReason: "max_tokens",
++    });
++    expect(truncated).toContain("finish_reason=max_tokens");
++    expect(truncated).toContain("continuation attempt 2");
++    expect(truncated).toContain("first part");
++
++    const invalid = buildInvalidToolCallCorrection({
++      format: "json",
++      previousOutput: "bad call",
++      attempt: 1,
++      detail: "missing filepath",
++    });
++    expect(invalid).toContain("was not executed because it was invalid: missing filepath");
++    expect(invalid).toContain("```tool");
++  });
++});
+diff --git a/core/util/generateRepoMap.ts b/core/util/generateRepoMap.ts
+index d1c03e3f4..9e7447f74 100644
+--- a/core/util/generateRepoMap.ts
++++ b/core/util/generateRepoMap.ts
+@@ -77,41 +77,7 @@ class RepoMapGenerator {
+           );
+         // process batch
+         for (const [uri, signatures] of Object.entries(groupedByUri)) {
+-          let fileContent: string;
+-
+-          try {
+-            fileContent = await this.ide.readFile(uri);
+-          } catch (err) {
+-            console.error(
+-              "Failed to read file:\n" +
+-                `  Uri: ${uri}\n` +
+-                `  Error: ${err instanceof Error ? err.message : String(err)}`,
+-            );
+-
+-            continue;
+-          }
+-
+-          const filteredSignatures = signatures.filter(
+-            (signature) => signature.trim() !== fileContent.trim(),
+-          );
+-
+-          if (filteredSignatures.length > 0) {
+-            this.pathsInDirsWithSnippets.add(uri);
+-          }
+-
+-          let content = `${this.getUriForWrite(uri)}:\n`;
+-
+-          for (const signature of signatures.slice(0, -1)) {
+-            content += `${this.indentMultilineString(signature)}\n\t...\n`;
+-          }
+-
+-          content += `${this.indentMultilineString(
+-            signatures[signatures.length - 1],
+-          )}\n\n`;
+-
+-          if (content) {
+-            await this.writeToStream(content);
+-          }
++          await this.writeUriWithSignatures(uri, signatures);
+         }
+         if (this.contentTokens >= this.maxRepoMapTokens) {
+           break;
+@@ -126,14 +92,50 @@ class RepoMapGenerator {
+         }
+       }
+ 
+-      // Remaining Uris just so that written repo map isn't incomplete
++      // Remaining Uris: with codebase indexing disabled the code_snippets
++      // table is empty, so compute signatures on demand with the already
++      // available tree-sitter parsers (no embeddings, no database) until the
++      // token budget is reached; then list the rest as paths only.
+       const urisWithoutSnippets = this.allUris.filter(
+         (uri) => !this.pathsInDirsWithSnippets.has(uri),
+       );
++      const pathOnlyUris: string[] = [];
++      for (const uri of urisWithoutSnippets) {
++        if (this.contentTokens >= this.maxRepoMapTokens) {
++          pathOnlyUris.push(uri);
++          continue;
++        }
++        let fileContent: string;
++        try {
++          fileContent = await this.ide.readFile(uri);
++        } catch {
++          pathOnlyUris.push(uri);
++          continue;
++        }
++        // Avoid parsing enormous generated/binary-ish files.
++        if (fileContent.length > 512_000) {
++          pathOnlyUris.push(uri);
++          continue;
++        }
++        const signatures = await CodeSnippetsCodebaseIndex.getSignaturesInFile(
++          uri,
++          fileContent,
++        );
++        if (signatures.length === 0) {
++          pathOnlyUris.push(uri);
++          continue;
++        }
++        const wrote = await this.writeUriWithSignatures(uri, signatures, {
++          fileContent,
++        });
++        if (!wrote) {
++          pathOnlyUris.push(uri);
++        }
++      }
+ 
+-      if (urisWithoutSnippets.length > 0) {
++      if (pathOnlyUris.length > 0) {
+         await this.writeToStream(
+-          urisWithoutSnippets.map((uri) => this.getUriForWrite(uri)).join("\n"),
++          pathOnlyUris.map((uri) => this.getUriForWrite(uri)).join("\n"),
+         );
+       }
+     } else {
+@@ -154,6 +156,54 @@ class RepoMapGenerator {
+     return await fs.promises.readFile(this.repoMapPath, "utf8");
+   }
+ 
++  private async writeUriWithSignatures(
++    uri: string,
++    signatures: string[],
++    knownContent?: { fileContent: string },
++  ): Promise<boolean> {
++    if (signatures.length === 0) {
++      return false;
++    }
++    let fileContent: string;
++    if (knownContent) {
++      fileContent = knownContent.fileContent;
++    } else {
++      try {
++        fileContent = await this.ide.readFile(uri);
++      } catch (err) {
++        console.error(
++          "Failed to read file:\n" +
++            `  Uri: ${uri}\n` +
++            `  Error: ${err instanceof Error ? err.message : String(err)}`,
++        );
++        return false;
++      }
++    }
++
++    const filteredSignatures = signatures.filter(
++      (signature) => signature.trim() !== fileContent.trim(),
++    );
++
++    if (filteredSignatures.length > 0) {
++      this.pathsInDirsWithSnippets.add(uri);
++    }
++
++    let content = `${this.getUriForWrite(uri)}:\n`;
++
++    for (const signature of signatures.slice(0, -1)) {
++      content += `${this.indentMultilineString(signature)}\n\t...\n`;
++    }
++
++    content += `${this.indentMultilineString(
++      signatures[signatures.length - 1],
++    )}\n\n`;
++
++    if (content) {
++      await this.writeToStream(content);
++    }
++    return true;
++  }
++
+   private async writeToStream(content: string): Promise<void> {
+     const tokens = this.llm.countTokens(content);
+ 
+diff --git a/core/util/generateRepoMap.vitest.ts b/core/util/generateRepoMap.vitest.ts
+new file mode 100644
+index 000000000..bf30d2e07
+--- /dev/null
++++ b/core/util/generateRepoMap.vitest.ts
+@@ -0,0 +1,54 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++
++vi.mock("../indexing/walkDir", () => ({
++  walkDirs: vi.fn(),
++}));
++
++import { CodeSnippetsCodebaseIndex } from "../indexing/CodeSnippetsIndex";
++import { walkDirs } from "../indexing/walkDir";
++import generateRepoMap from "./generateRepoMap";
++
++describe("generateRepoMap without codebase indexing", () => {
++  afterEach(() => {
++    vi.restoreAllMocks();
++    vi.mocked(walkDirs).mockReset();
++  });
++
++  it("computes signatures on demand when the code_snippets table is empty", async () => {
++    const uri = "file:///repo/a.ts";
++    vi.mocked(walkDirs).mockResolvedValue([uri]);
++    const pathsSpy = vi
++      .spyOn(CodeSnippetsCodebaseIndex, "getPathsAndSignatures")
++      .mockResolvedValue({
++        groupedByUri: {},
++        hasMoreSnippets: false,
++        hasMoreUris: false,
++      });
++    const signaturesSpy = vi
++      .spyOn(CodeSnippetsCodebaseIndex, "getSignaturesInFile")
++      .mockResolvedValue(["function foo() {}"]);
++
++    const ide = {
++      getWorkspaceDirs: vi.fn().mockResolvedValue(["file:///repo"]),
++      readFile: vi.fn().mockResolvedValue("function foo() {}"),
++    } as any;
++    const llm = {
++      contextLength: 4096,
++      model: "test-model",
++      countTokens: vi.fn((text: string) => text.length),
++    } as any;
++
++    const map = await generateRepoMap(llm, ide, {
++      includeSignatures: true,
++      outputRelativeUriPaths: true,
++    });
++
++    expect(pathsSpy).toHaveBeenCalled();
++    expect(signaturesSpy).toHaveBeenCalledWith(
++      uri,
++      "function foo() {}",
++    );
++    expect(map).toContain("a.ts:");
++    expect(map).toContain("function foo() {}");
++  });
++});
+diff --git a/core/util/history.test.ts b/core/util/history.test.ts
+index 2ffd69d3a..64c873c58 100644
+--- a/core/util/history.test.ts
++++ b/core/util/history.test.ts
+@@ -1,9 +1,10 @@
++import * as fs from "fs";
+ import { v4 as uuidv4 } from "uuid";
+ 
+ import { Session } from "..";
+ import { NEW_SESSION_TITLE } from "./constants";
+ import historyManager from "./history";
+-import { getSessionFilePath } from "./paths";
++import { getSessionFilePath, getSessionsListPath } from "./paths";
+ 
+ const sessionId = uuidv4();
+ const testSession: Session = {
+@@ -221,3 +222,57 @@ describe("Many sessions created", () => {
+     expect(sessions.length).toBe(0);
+   });
+ });
++
++describe("History legacy migration and write safety", () => {
++  test("legacy session_id entries remain visible and are migrated on save", async () => {
++    historyManager.clearAll();
++    await fs.promises.writeFile(
++      getSessionsListPath(),
++      JSON.stringify([
++        {
++          session_id: "legacy-1",
++          title: "Old session",
++          date_created: 1700000000000,
++          workspaceDirectory: "ws",
++        },
++      ]),
++    );
++
++    const listed = await historyManager.listAsync({});
++    expect(listed.map((s) => s.sessionId)).toContain("legacy-1");
++    expect(listed[0].title).toBe("Old session");
++
++    await historyManager.save({
++      history: [],
++      title: "New session",
++      workspaceDirectory: "ws",
++      sessionId: "new-1",
++    });
++    const raw = JSON.parse(
++      await fs.promises.readFile(getSessionsListPath(), "utf8"),
++    );
++    expect(raw.some((s: any) => s.sessionId === "legacy-1")).toBe(true);
++    expect(raw.some((s: any) => "session_id" in s)).toBe(false);
++    historyManager.clearAll();
++  });
++
++  test("concurrent saves keep every session entry", async () => {
++    historyManager.clearAll();
++    const ids = Array.from({ length: 12 }, (_, i) => `concurrent-${i}`);
++    await Promise.all(
++      ids.map((id) =>
++        historyManager.save({
++          history: [],
++          title: id,
++          workspaceDirectory: "ws",
++          sessionId: id,
++        }),
++      ),
++    );
++    const sessions = historyManager.list({});
++    for (const id of ids) {
++      expect(sessions.some((s) => s.sessionId === id)).toBe(true);
++    }
++    historyManager.clearAll();
++  });
++});
+diff --git a/core/util/history.ts b/core/util/history.ts
+index ca5403610..60f24fe62 100644
+--- a/core/util/history.ts
++++ b/core/util/history.ts
+@@ -1,4 +1,5 @@
+ import * as fs from "fs";
++import * as path from "path";
+ 
+ import { BaseSessionMetadata, Session } from "../index.js";
+ import { ListHistoryOptions } from "../protocol/core.js";
+@@ -22,7 +23,74 @@ function safeParseArray<T>(
+   }
+ }
+ 
++/**
++ * Older Continue versions stored entries keyed as `session_id`. Keep those
++ * sessions visible by normalizing them instead of silently dropping them.
++ */
++function normalizeSessionMetadata(
++  session: any,
++): BaseSessionMetadata | undefined {
++  if (!session || typeof session !== "object") {
++    return undefined;
++  }
++  if (typeof session.sessionId === "string") {
++    return session as BaseSessionMetadata;
++  }
++  if (typeof session.session_id === "string") {
++    return {
++      sessionId: session.session_id,
++      title:
++        typeof session.title === "string" && session.title
++          ? session.title
++          : NEW_SESSION_TITLE,
++      dateCreated: String(
++        session.dateCreated ?? session.date_created ?? Date.now(),
++      ),
++      workspaceDirectory:
++        typeof session.workspaceDirectory === "string"
++          ? session.workspaceDirectory
++          : "",
++      messageCount:
++        typeof session.messageCount === "number"
++          ? session.messageCount
++          : undefined,
++    } as BaseSessionMetadata;
++  }
++  return undefined;
++}
++
++function normalizeSessionsList(sessions: any[]): BaseSessionMetadata[] {
++  if (!Array.isArray(sessions)) {
++    return [];
++  }
++  return sessions
++    .map(normalizeSessionMetadata)
++    .filter((session): session is BaseSessionMetadata => !!session);
++}
++
++async function writeFileAtomic(filePath: string, content: string) {
++  const dir = path.dirname(filePath);
++  const tmpPath = path.join(
++    dir,
++    `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random()
++      .toString(36)
++      .slice(2)}.tmp`,
++  );
++  await fs.promises.writeFile(tmpPath, content);
++  try {
++    await fs.promises.rename(tmpPath, filePath);
++  } catch (error) {
++    await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined);
++    throw error;
++  }
++}
++
+ export class HistoryManager {
++  // Serialize saves: concurrent history/save messages (pagehide + end of turn,
++  // two tabs) used to read-modify-write sessions.json concurrently and lose
++  // entries or corrupt the file.
++  private saveQueue: Promise<void> = Promise.resolve();
++
+   list(options: ListHistoryOptions): BaseSessionMetadata[] {
+     const filepath = getSessionsListPath();
+     if (!fs.existsSync(filepath)) {
+@@ -30,14 +98,9 @@ export class HistoryManager {
+     }
+     const content = fs.readFileSync(filepath, "utf8");
+ 
+-    let sessions = safeParseArray<BaseSessionMetadata>(content) ?? [];
+-    sessions = sessions
+-      .filter((session: any) => {
+-        // Filter out old format
+-        return typeof session.session_id !== "string";
+-        // Reverse to show newest first; sessions.json is chronological by creation
+-      })
+-      .reverse();
++    let sessions = normalizeSessionsList(
++      safeParseArray<BaseSessionMetadata>(content) ?? [],
++    ).reverse(); // Reverse to show newest first; sessions.json is chronological by creation
+ 
+     // Filter by workspace directory if provided
+     if (options.workspaceDirectory) {
+@@ -62,10 +125,9 @@ export class HistoryManager {
+     const filepath = getSessionsListPath();
+     try {
+       const content = await fs.promises.readFile(filepath, "utf8");
+-      let sessions = safeParseArray<BaseSessionMetadata>(content) ?? [];
+-      sessions = sessions
+-        .filter((session: any) => typeof session.session_id !== "string")
+-        .reverse();
++      let sessions = normalizeSessionsList(
++        safeParseArray<BaseSessionMetadata>(content) ?? [],
++      ).reverse();
+       if (options.workspaceDirectory) {
+         const target = options.workspaceDirectory.toLowerCase();
+         sessions = sessions.filter(
+@@ -79,7 +141,12 @@ export class HistoryManager {
+         sessions = sessions.slice(offset, offset + options.limit);
+       }
+       return sessions;
+-    } catch {
++    } catch (error) {
++      console.warn(
++        `Failed to read sessions list at ${filepath}: ${
++          error instanceof Error ? error.message : String(error)
++        }`,
++      );
+       return [];
+     }
+   }
+@@ -96,16 +163,17 @@ export class HistoryManager {
+     let sessionsList: BaseSessionMetadata[] = [];
+     try {
+       const sessionsListRaw = await fs.promises.readFile(sessionsListFile, "utf-8");
+-      sessionsList =
++      sessionsList = normalizeSessionsList(
+         safeParseArray<BaseSessionMetadata>(
+           sessionsListRaw,
+           "Error parsing sessions.json",
+-        ) ?? [];
++        ) ?? [],
++      );
+     } catch {
+       sessionsList = [];
+     }
+     sessionsList = sessionsList.filter((session) => session.sessionId !== sessionId);
+-    await fs.promises.writeFile(
++    await writeFileAtomic(
+       sessionsListFile,
+       JSON.stringify(sessionsList, undefined, 2),
+     );
+@@ -140,11 +208,12 @@ export class HistoryManager {
+     // Read and update the sessions list
+     const sessionsListFile = getSessionsListPath();
+     const sessionsListRaw = fs.readFileSync(sessionsListFile, "utf-8");
+-    let sessionsList =
++    let sessionsList = normalizeSessionsList(
+       safeParseArray<BaseSessionMetadata>(
+         sessionsListRaw,
+         "Error parsing sessions.json",
+-      ) ?? [];
++      ) ?? [],
++    );
+ 
+     sessionsList = sessionsList.filter(
+       (session) => session.sessionId !== sessionId,
+@@ -181,6 +250,12 @@ export class HistoryManager {
+   }
+ 
+   async save(session: Session) {
++    const run = this.saveQueue.then(() => this.saveInternal(session));
++    this.saveQueue = run.catch(() => undefined);
++    return run;
++  }
++
++  private async saveInternal(session: Session) {
+     // Save the main session json file
+     // Explicitely rewriting here to influence the written key order in the file!
+     // e.g. id at the top, history next, etc.
+@@ -203,8 +278,9 @@ export class HistoryManager {
+     // Sessions grow with the full content of every attached file, so the
+     // serialized JSON can reach several megabytes: stringify it on the main
+     // thread (unavoidable) but never block it with a synchronous disk write,
+-    // which used to freeze VS Code at the end of every turn.
+-    await fs.promises.writeFile(
++    // which used to freeze VS Code at the end of every turn. Writes are
++    // atomic (tmp + rename) so a crash never leaves truncated JSON behind.
++    await writeFileAtomic(
+       getSessionFilePath(session.sessionId),
+       await stringifySessionJson(orderedSession),
+     );
+@@ -219,10 +295,10 @@ export class HistoryManager {
+ 
+       let sessionsList: BaseSessionMetadata[];
+       try {
+-        sessionsList = JSON.parse(rawSessionsList);
++        sessionsList = normalizeSessionsList(JSON.parse(rawSessionsList));
+       } catch (e) {
+         if (rawSessionsList.trim() === "") {
+-          await fs.promises.writeFile(sessionsListFilePath, JSON.stringify([]));
++          await writeFileAtomic(sessionsListFilePath, JSON.stringify([]));
+           sessionsList = [];
+         } else {
+           throw e;
+@@ -254,7 +330,7 @@ export class HistoryManager {
+         sessionsList.push(sessionMetadata);
+       }
+ 
+-      await fs.promises.writeFile(
++      await writeFileAtomic(
+         sessionsListFilePath,
+         JSON.stringify(sessionsList, undefined, 2),
+       );
+diff --git a/extensions/cli/src/stream/streamChatResponse.ts b/extensions/cli/src/stream/streamChatResponse.ts
+index 4d9b7fa9d..385ae2944 100644
+--- a/extensions/cli/src/stream/streamChatResponse.ts
++++ b/extensions/cli/src/stream/streamChatResponse.ts
+@@ -2,6 +2,7 @@ import { ModelConfig } from "@continuedev/config-yaml";
+ import { BaseLlmApi } from "@continuedev/openai-adapters";
+ import type { ChatHistoryItem } from "core/index.js";
+ import {
++  buildInvalidToolCallCorrection,
+   buildProtocolCorrection,
+   buildProtocolReminder,
+   createProtocolLoopState,
+@@ -12,6 +13,7 @@ import {
+   recordAnnouncement,
+   recordToolCallLoop,
+   AgentStreamRecoveryReason,
++  ProtocolLoopState,
+ } from "core/util/agentStreamRecovery.js";
+ import { ReasoningMode } from "core/llm/reasoningMode.js";
+ import {
+@@ -73,15 +75,6 @@ function getMaxAgentTurns(isHeadless: boolean): number {
+   return DEFAULT_MAX_AGENT_TURNS;
+ }
+ 
+-function stableToolCallSignature(toolCalls: ToolCall[]): string {
+-  return JSON.stringify(
+-    toolCalls.map((call) => ({
+-      name: call.name,
+-      arguments: call.arguments,
+-    })),
+-  );
+-}
+-
+ function coalesceImplicitDuplicateToolCalls(toolCalls: ToolCall[]): ToolCall[] {
+   const seen = new Set<string>();
+   return toolCalls.filter((call) => {
+@@ -410,12 +403,13 @@ export async function processStreamingResponse(
+     const format = toolMode === "text" ? "json" : "native";
+     const correction =
+       recoveryReason === "invalid-tool-call"
+-        ? `[ERROR] The previous text tool call was not executed because it was invalid: ${invalidToolMessage}. ${buildProtocolCorrection({
++        ? buildInvalidToolCallCorrection({
+             format,
+             previousOutput: aiResponse,
+             attempt: protocolRecoveryCount,
+             repeatedAnnouncement: announcement.repeated,
+-          })}`
++            detail: invalidToolMessage,
++          })
+         : buildProtocolCorrection({
+             format,
+             previousOutput: aiResponse,
+@@ -509,8 +503,7 @@ export async function streamChatResponse(
+   let finalResponse = "";
+   let compactionOccurredThisTurn = false; // Track if compaction happened during this conversation turn
+   let agentTurnCount = 0;
+-  let lastToolSignature: string | undefined;
+-  let consecutiveRepeatedCalls = 0;
++  let toolLoopState: ProtocolLoopState = createProtocolLoopState();
+   let hasUsefulToolWork = false;
+   const maxAgentTurns = getMaxAgentTurns(isHeadless);
+ 
+@@ -659,23 +652,25 @@ export async function streamChatResponse(
+         return finalResponse || content || fullResponse;
+       }
+ 
+-      const signature = stableToolCallSignature(toolCalls);
+-      consecutiveRepeatedCalls =
+-        signature === lastToolSignature ? consecutiveRepeatedCalls + 1 : 1;
+-      lastToolSignature = signature;
+       // Only consecutive repeats count: reading the same file again after an
+-      // edit is legitimate and must not be mistaken for a loop.
+-      if (consecutiveRepeatedCalls === 3) {
+-        const warning = `Tool [${toolCalls.map((call) => call.name).join(", ")}] has been called 3 times consecutively with identical arguments. This is not making progress. Use a different tool or different arguments.`;
+-        logger.warn(warning);
+-        callbacks?.onSystemMessage?.(warning);
++      // edit is legitimate and must not be mistaken for a loop. Shared with the
++      // GUI loop detector (warn at 3, stop at 5).
++      const loop = recordToolCallLoop(
++        toolLoopState,
++        toolCalls.map((call) => call.name).join(", "),
++        toolCalls.map((call) => call.arguments),
++      );
++      toolLoopState = loop.state;
++      if (loop.warning) {
++        logger.warn(loop.warning);
++        callbacks?.onSystemMessage?.(loop.warning);
+         if (services.chatHistory?.isReady()) {
+-          services.chatHistory.addSystemMessage(warning);
++          services.chatHistory.addSystemMessage(loop.warning);
+         }
+       }
+-      if (consecutiveRepeatedCalls >= 5) {
++      if (loop.hardStop) {
+         const repeatedMessage =
+-          `Stopped because the same tool call was repeated 5 times in a row: ` +
++          `Stopped because the same tool call was repeated ${loop.count} times in a row: ` +
+           `${toolCalls.map((call) => call.name).join(", ")}.`;
+         logger.warn(repeatedMessage);
+         callbacks?.onSystemMessage?.(repeatedMessage);
+diff --git a/extensions/cli/src/tools/textToolMode.ts b/extensions/cli/src/tools/textToolMode.ts
+index c2d0b7598..eb765d14b 100644
+--- a/extensions/cli/src/tools/textToolMode.ts
++++ b/extensions/cli/src/tools/textToolMode.ts
+@@ -7,17 +7,42 @@
+  * calling is unreliable (LM Studio, llama.cpp, small local models, proxies).
+  */
+ 
+-import {
+-  resolveToolName,
+-  sanitizeToolName,
+-  tryParseToolArguments,
+-} from "core/tools/toolCallSanitization.js";
+ import { sortToolsByPriority } from "core/tools/toolPriority.js";
+ import { formatToolParameterDocs } from "core/tools/toolDocumentation.js";
++import {
++  TEXT_TOOL_FENCE,
++  extractToolCallsFromText as extractCoreToolCallsFromText,
++  getStreamingSafeText,
++  stripTextToolProtocol,
++} from "core/tools/textToolProtocol.js";
+ 
+ import { Tool, ToolCall } from "./types.js";
+ 
+-export const TEXT_TOOL_FENCE = "tool";
++export { TEXT_TOOL_FENCE, getStreamingSafeText, stripTextToolProtocol };
++export { looksLikeToolAnnouncement } from "core/util/agentStreamRecovery.js";
++
++export function extractToolCallsFromText(
++  content: string,
++  allowedToolNames: Set<string>,
++): {
++  toolCalls: ToolCall[];
++  hasToolCalls: boolean;
++  parseErrors: string[];
++  displayContent: string;
++} {
++  const parsed = extractCoreToolCallsFromText(content, allowedToolNames);
++  return {
++    ...parsed,
++    toolCalls: parsed.toolCalls.map((call) => ({
++      id: call.id,
++      name: call.name,
++      arguments: call.arguments,
++      argumentsStr: JSON.stringify(call.arguments),
++      startNotified: false,
++    })),
++  };
++}
++
+ 
+ /**
+  * Minimal shape needed to describe a tool in the system message. Accepts
+@@ -315,440 +340,3 @@ ${toolDocs}
+ </context>
+ `;
+ }
+-
+-/**
+- * Extracts tool calls from a completed reply written in text tool mode.
+- * Recognizes fences of the form ```tool ... ``` (and tolerates ```json ...
+- * ``` when the body parses to a {name, arguments} object whose name is a
+- * known tool). Unknown names and non-JSON blocks are left alone.
+- */
+-export function extractToolCallsFromText(
+-  content: string,
+-  allowedToolNames: Set<string>,
+-): {
+-  toolCalls: ToolCall[];
+-  hasToolCalls: boolean;
+-  parseErrors: string[];
+-  displayContent: string;
+-} {
+-  const toolCalls: ToolCall[] = [];
+-  const parseErrors: string[] = [];
+-  const protocolRanges: Array<{ start: number; end: number }> = [];
+-  const allowedNames = Array.from(allowedToolNames);
+-
+-  const addToolCall = (
+-    rawName: string,
+-    rawArguments: Record<string, any>,
+-    sourceStart?: number,
+-    sourceEnd?: number,
+-    explicitId?: string,
+-  ) => {
+-    const name =
+-      resolveToolName(rawName, allowedNames) ??
+-      (allowedToolNames.has(rawName) ? rawName : undefined);
+-    if (!name) {
+-      parseErrors.push(`Unknown tool "${rawName.trim()}"`);
+-      return;
+-    }
+-    if (
+-      sourceStart !== undefined &&
+-      sourceEnd !== undefined &&
+-      protocolRanges.some(
+-        ({ start, end }) => sourceStart >= start && sourceStart < end,
+-      )
+-    ) {
+-      return;
+-    }
+-    toolCalls.push({
+-      id: explicitId || `text_tool_call_${toolCalls.length}`,
+-      name,
+-      arguments: rawArguments,
+-      argumentsStr: JSON.stringify(rawArguments),
+-      startNotified: false,
+-    });
+-    if (sourceStart !== undefined && sourceEnd !== undefined) {
+-      protocolRanges.push({ start: sourceStart, end: sourceEnd });
+-    }
+-  };
+-
+-  const addFromParsed = (
+-    parsed: any,
+-    sourceStart?: number,
+-    sourceEnd?: number,
+-    requireToolShape = true,
+-  ) => {
+-    const name =
+-      typeof parsed?.name === "string"
+-        ? parsed.name
+-        : typeof parsed?.tool_name === "string"
+-          ? parsed.tool_name
+-          : typeof parsed?.toolName === "string"
+-            ? parsed.toolName
+-            : typeof parsed?.tool === "string"
+-              ? parsed.tool
+-              : typeof parsed?.function === "string"
+-                ? parsed.function
+-                : undefined;
+-    if (!name) {
+-      if (requireToolShape) {
+-        parseErrors.push("Tool call is missing a name");
+-      }
+-      return;
+-    }
+-
+-    let args =
+-      parsed?.arguments ?? parsed?.args ?? parsed?.parameters ?? parsed?.params;
+-    if (typeof args === "string") {
+-      try {
+-        args = JSON.parse(args);
+-      } catch {
+-        parseErrors.push(`Arguments for "${name}" are not valid JSON`);
+-        return;
+-      }
+-    }
+-    if (args === null || args === undefined) {
+-      args = {};
+-    }
+-    if (typeof args !== "object" || Array.isArray(args)) {
+-      parseErrors.push(`Arguments for "${name}" must be a JSON object`);
+-      return;
+-    }
+-    addToolCall(
+-      name,
+-      args,
+-      sourceStart,
+-      sourceEnd,
+-      typeof parsed?.id === "string" ? parsed.id : undefined,
+-    );
+-  };
+-
+-  // Parse a fenced block. Returns false when the body is not valid yet, so
+-  // the caller can extend the candidate to the next closing fence. This is
+-  // required for ApplyPatch/Write payloads that themselves contain ``` code
+-  // blocks: the first closing fence is inside the JSON string, not the end of
+-  // the tool block.
+-  const addFromFence = (
+-    info: string,
+-    body: string,
+-    sourceStart: number,
+-    sourceEnd: number,
+-  ): boolean => {
+-    if (info === "tool" && /(?:tool_name|TOOL_NAME)/i.test(body)) {
+-      const nameMatch = body.match(
+-        /(?:TOOL_NAME|tool_name)\s*:?\s*\n?\s*([^\n]+)/i,
+-      );
+-      if (!nameMatch?.[1]) {
+-        return false;
+-      }
+-      const name = nameMatch[1].trim();
+-      const args: Record<string, any> = {};
+-      const argRegex = /BEGIN_ARG:\s*([^\n]+)\n([\s\S]*?)\nEND_ARG/gi;
+-      let argMatch: RegExpExecArray | null;
+-      while ((argMatch = argRegex.exec(body)) !== null) {
+-        const key = argMatch[1].trim();
+-        const value = argMatch[2].trim();
+-        try {
+-          args[key] = JSON.parse(value);
+-        } catch {
+-          args[key] = value;
+-        }
+-      }
+-      addToolCall(name, args, sourceStart, sourceEnd);
+-      return true;
+-    }
+-
+-    const parsed = tryParseToolArguments(body);
+-    if (!parsed) {
+-      return false;
+-    }
+-    addFromParsed(parsed, sourceStart, sourceEnd, info === "tool");
+-    return true;
+-  };
+-
+-  const fenceStartRegex = /```([^\n`]*)\n/g;
+-  let scanFrom = 0;
+-  while (true) {
+-    fenceStartRegex.lastIndex = scanFrom;
+-    const start = fenceStartRegex.exec(content);
+-    if (!start) {
+-      break;
+-    }
+-
+-    const info = (start[1] ?? "").trim().toLowerCase();
+-    const bodyStart = start.index + start[0].length;
+-    if (info !== TEXT_TOOL_FENCE && info !== "json") {
+-      scanFrom = bodyStart;
+-      continue;
+-    }
+-
+-    let handled = false;
+-    let closeFrom = bodyStart;
+-    while (true) {
+-      const close = content.indexOf("```", closeFrom);
+-      if (close === -1) {
+-        break;
+-      }
+-      const body = content.slice(bodyStart, close).trim();
+-      if (addFromFence(info, body, start.index, close + 3)) {
+-        handled = true;
+-        scanFrom = close + 3;
+-        break;
+-      }
+-      closeFrom = close + 3;
+-    }
+-
+-    if (!handled) {
+-      if (info === "tool") {
+-        parseErrors.push("Malformed text tool call block");
+-      }
+-      // Malformed block: resume after its opening so a valid nested or
+-      // following tool block can still be recovered.
+-      scanFrom = bodyStart;
+-    }
+-  }
+-
+-  // Some models omit the fence entirely and return only the JSON object.
+-  const bareJson = content.trim();
+-  if (bareJson.startsWith("{") && bareJson.endsWith("}")) {
+-    try {
+-      addFromParsed(JSON.parse(bareJson), 0, content.length, false);
+-    } catch {
+-      // Not a single JSON object; ignore.
+-    }
+-  }
+-
+-  // Legacy Continue format: <tool>{"name": "...", "arguments": {...}}</tool>
+-  const legacyToolRegex = /<tool>([\s\S]*?)<\/tool>/gi;
+-  for (const match of content.matchAll(legacyToolRegex)) {
+-    try {
+-      addFromParsed(
+-        JSON.parse((match[1] ?? "").trim()),
+-        match.index,
+-        match.index + match[0].length,
+-      );
+-    } catch {
+-      parseErrors.push("Malformed <tool> block");
+-    }
+-  }
+-
+-  // Fallback for models that ignore the fence instruction and emit their
+-  // native XML syntax (GLM: <arg_key>/<arg_value>, Qwen: <parameter=...>).
+-  const xmlToolCallRegex = /<tool_call>([\s\S]*?)<\/tool_call>/gi;
+-  for (const match of content.matchAll(xmlToolCallRegex)) {
+-    const body = (match[1] ?? "").trim();
+-    const name = sanitizeToolName(body);
+-    if (!name) {
+-      continue;
+-    }
+-
+-    const args = tryParseToolArguments(body);
+-    if (!args) {
+-      parseErrors.push(`Malformed XML arguments for "${name}"`);
+-      continue;
+-    }
+-    addToolCall(
+-      name,
+-      args,
+-      match.index,
+-      match.index + match[0].length,
+-    );
+-  }
+-
+-  // VS Code/system-tool style and weaker providers sometimes emit the
+-  // TOOL_NAME/BEGIN_ARG format without a surrounding fence.
+-  const bareToolRegex = /(?:^|\n)TOOL_NAME:\s*([^\n]+)[\s\S]*?(?:```|$)/gi;
+-  for (const match of content.matchAll(bareToolRegex)) {
+-    if (
+-      protocolRanges.some(
+-        ({ start, end }) =>
+-          (match.index ?? 0) >= start && (match.index ?? 0) < end,
+-      )
+-    ) {
+-      continue;
+-    }
+-    const name = match[1].trim();
+-    const args: Record<string, any> = {};
+-    const argRegex = /BEGIN_ARG:\s*([^\n]+)\n([\s\S]*?)\nEND_ARG/gi;
+-    let argMatch: RegExpExecArray | null;
+-    while ((argMatch = argRegex.exec(match[0])) !== null) {
+-      const key = argMatch[1].trim();
+-      const value = argMatch[2].trim();
+-      try {
+-        args[key] = JSON.parse(value);
+-      } catch {
+-        args[key] = value;
+-      }
+-    }
+-    addToolCall(
+-      name,
+-      args,
+-      match.index,
+-      (match.index ?? 0) + match[0].length,
+-    );
+-  }
+-
+-  const displayContent = stripTextToolProtocol(content);
+-  return {
+-    toolCalls,
+-    hasToolCalls: toolCalls.length > 0,
+-    parseErrors,
+-    displayContent,
+-  };
+-}
+-
+-export function stripTextToolProtocol(content: string): string {
+-  const ranges: Array<{ start: number; end: number }> = [];
+-  const fenceRegex = /```([^\n`]*)(?:\r?\n|$)/g;
+-  const findFence = (from: number): RegExpExecArray | null => {
+-    fenceRegex.lastIndex = from;
+-    return fenceRegex.exec(content);
+-  };
+-  const isToolLikeFence = (info: string) =>
+-    info === TEXT_TOOL_FENCE ||
+-    info.startsWith("tool") ||
+-    info === "json";
+-
+-  let cursor = 0;
+-  while (cursor < content.length) {
+-    const open = findFence(cursor);
+-    if (!open) break;
+-    const info = (open[1] ?? "").trim().toLowerCase();
+-    if (!isToolLikeFence(info)) {
+-      // Skip ordinary code fences, but continue scanning after this marker.
+-      cursor = open.index + 3;
+-      continue;
+-    }
+-    if (info === "json") {
+-      // Only strip JSON fences when the body is a tool-call object.
+-      const bodyStart = open.index + open[0].length;
+-      const close = findFence(bodyStart);
+-      if (!close) {
+-        cursor = bodyStart;
+-        continue;
+-      }
+-      const body = content.slice(bodyStart, close.index).trim();
+-      const parsed = tryParseToolArguments(body);
+-      const hasToolShape =
+-        parsed &&
+-        typeof parsed === "object" &&
+-        ("name" in parsed ||
+-          "tool_name" in parsed ||
+-          "toolName" in parsed ||
+-          "tool" in parsed ||
+-          "function" in parsed);
+-      if (!hasToolShape) {
+-        cursor = close.index + 3;
+-        continue;
+-      }
+-      ranges.push({ start: open.index, end: close.index + 3 });
+-      cursor = close.index + 3;
+-      continue;
+-    }
+-
+-    const bodyStart = open.index + open[0].length;
+-    let searchFrom = bodyStart;
+-    let handled = false;
+-    while (true) {
+-      const close = findFence(searchFrom);
+-      if (!close) {
+-        // Unclosed/malformed ```tool block: hide through the end.
+-        ranges.push({ start: open.index, end: content.length });
+-        cursor = content.length;
+-        handled = true;
+-        break;
+-      }
+-      const closeInfo = (close[1] ?? "").trim().toLowerCase();
+-      const body = content.slice(bodyStart, close.index).trim();
+-      const parsed = tryParseToolArguments(body);
+-      const hasToolShape =
+-        parsed &&
+-        typeof parsed === "object" &&
+-        ("name" in parsed ||
+-          "tool_name" in parsed ||
+-          "toolName" in parsed ||
+-          "tool" in parsed ||
+-          "function" in parsed);
+-      const hasLegacyShape = /(?:TOOL_NAME|tool_name)\s*:/.test(body);
+-
+-      if (closeInfo === "") {
+-        // Normal closing fence (optionally followed by whitespace).
+-        ranges.push({ start: open.index, end: close.index + 3 });
+-        cursor = close.index + 3;
+-        handled = true;
+-        break;
+-      }
+-      if (
+-        isToolLikeFence(closeInfo) &&
+-        (hasToolShape || hasLegacyShape || closeInfo.startsWith("tool"))
+-      ) {
+-        // Malformed concatenated output: "```tool ... ```tool ..." where
+-        // the same fence closes the previous block and opens the next one.
+-        ranges.push({ start: open.index, end: close.index });
+-        cursor = close.index;
+-        handled = true;
+-        break;
+-      }
+-      searchFrom = close.index + 3;
+-    }
+-    if (!handled) {
+-      cursor = bodyStart;
+-    }
+-  }
+-
+-  let stripped = content;
+-  for (const range of ranges.sort((a, b) => b.start - a.start)) {
+-    stripped = stripped.slice(0, range.start) + stripped.slice(range.end);
+-  }
+-
+-  stripped = stripped
+-    .replace(/<tool>[\s\S]*?<\/tool>/gi, "")
+-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+-    .replace(
+-      /(?:^|\n)TOOL_NAME:\s*[^\n]+(?:\r?\nBEGIN_ARG:[\s\S]*?\r?\nEND_ARG)+/gi,
+-      "",
+-    );
+-
+-  // Never leak late malformed protocol fragments into the transcript.
+-  const rawMarker = stripped.search(/```tool\b|<tool_call>/i);
+-  if (rawMarker >= 0) {
+-    stripped = stripped.slice(0, rawMarker);
+-  }
+-  const bareToolLine = stripped.search(/(?:^|\n)\s*(?:TOOL_NAME|BEGIN_ARG)\s*:/i);
+-  if (bareToolLine >= 0) {
+-    stripped = stripped.slice(0, bareToolLine);
+-  }
+-
+-  return stripped.replace(/\n{3,}/g, "\n\n").trim();
+-}
+-
+-export function getStreamingSafeText(content: string): string {
+-  if (!content) return "";
+-  // Fast path for normal answers (no potential tool protocol marker).
+-  if (
+-    !content.includes("```") &&
+-    !content.includes("<tool") &&
+-    !content.includes("TOOL_NAME") &&
+-    !content.includes("BEGIN_ARG")
+-  ) {
+-    return content;
+-  }
+-
+-  const stripped = stripTextToolProtocol(content);
+-  let cut = stripped.length;
+-
+-  // Any remaining protocol marker means an unclosed block: hide it entirely
+-  // from the live preview (including concatenated ```tool```tool bursts).
+-  const markerIndexes = [
+-    stripped.search(/```tool\b/i),
+-    stripped.search(/```json\s*\{\s*"(?:name|tool_name|toolName|arguments)"/i),
+-    stripped.search(/<tool(?:_call)?>/i),
+-    stripped.search(/(?:^|\n)\s*(?:TOOL_NAME|BEGIN_ARG)\s*:/i),
+-  ].filter((index) => index >= 0);
+-  if (markerIndexes.length > 0) {
+-    cut = Math.min(cut, ...markerIndexes);
+-  }
+-
+-  return stripped.slice(0, cut);
+-}
+-
+-export { looksLikeToolAnnouncement } from "core/util/agentStreamRecovery.js";
+diff --git a/extensions/cli/src/ui/TUIChat.tsx b/extensions/cli/src/ui/TUIChat.tsx
+index 2e7ea551e..550531a1c 100644
+--- a/extensions/cli/src/ui/TUIChat.tsx
++++ b/extensions/cli/src/ui/TUIChat.tsx
+@@ -37,6 +37,7 @@ import { useContextPercentage } from "./hooks/useContextPercentage.js";
+ import { useMessageRenderer } from "./hooks/useMessageRenderer.js";
+ import { useTerminalSize } from "./hooks/useTerminalSize.js";
+ import { transcriptItemKey } from "./utils/transcriptItemKey.js";
++import { findToolGroup } from "./utils/toolGrouping.js";
+ import { useIntroMessage, useSelectors } from "./hooks/useTUIChatHooks.js";
+ import { IntroMessage } from "./IntroMessage.js";
+ 
+@@ -251,9 +252,13 @@ const TUIChat: React.FC<TUIChatProps> = ({
+   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Set<string>>(
+     () => new Set(),
+   );
++  const [expandedToolGroupIds, setExpandedToolGroupIds] = useState<Set<string>>(
++    () => new Set(),
++  );
+   const { renderMessage } = useMessageRenderer(
+     showThinking,
+     expandedThinkingIds,
++    expandedToolGroupIds,
+   );
+ 
+   const thinkingKeys = (history: ChatHistoryItem[]) =>
+@@ -282,16 +287,27 @@ const TUIChat: React.FC<TUIChatProps> = ({
+ 
+   const handleTranscriptItemClick = useCallback(
+     (item: ChatHistoryItem, index: number) => {
+-      if (item.message.role !== "thinking") return;
+-      const key = transcriptItemKey(item, index);
+-      setExpandedThinkingIds((previous) => {
+-        const next = new Set(previous);
+-        if (next.has(key)) next.delete(key);
+-        else next.add(key);
+-        return next;
+-      });
++      if (item.message.role === "thinking") {
++        const key = transcriptItemKey(item, index);
++        setExpandedThinkingIds((previous) => {
++          const next = new Set(previous);
++          if (next.has(key)) next.delete(key);
++          else next.add(key);
++          return next;
++        });
++        return;
++      }
++      const group = findToolGroup(chatHistory, index);
++      if (group) {
++        setExpandedToolGroupIds((previous) => {
++          const next = new Set(previous);
++          if (next.has(group.key)) next.delete(group.key);
++          else next.add(group.key);
++          return next;
++        });
++      }
+     },
+-    [],
++    [chatHistory],
+   );
+ 
+   const { handleConfigSelect, handleModelSelect } = useSelectors(
+diff --git a/extensions/cli/src/ui/components/FullscreenTranscript.tsx b/extensions/cli/src/ui/components/FullscreenTranscript.tsx
+index b84d80afb..662b17528 100644
+--- a/extensions/cli/src/ui/components/FullscreenTranscript.tsx
++++ b/extensions/cli/src/ui/components/FullscreenTranscript.tsx
+@@ -27,6 +27,10 @@ import { transcriptItemKey } from "../utils/transcriptItemKey.js";
+ 
+ const OVERSCAN_ROWS = 8;
+ const WHEEL_STEP = 3;
++// opencode-style tail-first mounting: only the newest rows mount on open;
++// older rows are revealed in chunks as the reader scrolls toward the top.
++const TRANSCRIPT_TAIL_ROWS = 40;
++const TRANSCRIPT_BACKFILL_CHUNK = 60;
+ 
+ interface ViewState {
+   top: number;
+@@ -77,7 +81,7 @@ interface FullscreenTranscriptProps {
+     item: ChatHistoryItem,
+     index: number,
+     allMessages?: ChatHistoryItem[],
+-  ) => React.ReactElement;
++  ) => React.ReactElement | null;
+   intro?: React.ReactNode;
+   footer?: React.ReactNode;
+   /** Called with the clicked row (used to expand/collapse completed thinking). */
+@@ -131,15 +135,21 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+   const previousColumnsRef = useRef(columns);
+   const [measureVersion, setMeasureVersion] = useState(0);
+   const [viewportHeight, setViewportHeight] = useState(10);
++  const [scrollbarEnabled, setScrollbarEnabled] = useState(true);
+   const [view, dispatchView] = useReducer(viewReducer, {
+     top: 0,
+     follow: true,
+   });
++  const viewRef = useRef(view);
++  viewRef.current = view;
+   const previousUserCount = useRef(0);
++  const previousItemCount = useRef(props.items.length);
++  const pendingRevealHeight = useRef(0);
+   const clickContextRef = useRef<{
+     effectiveScrollTop: number;
+     offsets: number[];
+     items: ChatHistoryItem[];
++    baseIndex: number;
+     ids: string[];
+     heights: Map<string, number>;
+     viewportHeight: number;
+@@ -151,6 +161,7 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+     effectiveScrollTop: 0,
+     offsets: [],
+     items: [],
++    baseIndex: 0,
+     ids: [],
+     heights: new Map(),
+     viewportHeight: 10,
+@@ -160,11 +171,25 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+     onItemClick: undefined,
+   });
+ 
++  const [hiddenStart, setHiddenStart] = useState(() =>
++    Math.max(0, props.items.length - TRANSCRIPT_TAIL_ROWS),
++  );
++  const hiddenCount = Math.min(hiddenStart, props.items.length);
++
+   const ids = useMemo(
+     () => props.items.map((item, index) => itemId(item, index)),
+     [props.items],
+   );
+ 
++  const visibleItems = useMemo(
++    () => props.items.slice(hiddenCount),
++    [props.items, hiddenCount],
++  );
++  const visibleIds = useMemo(
++    () => ids.slice(hiddenCount),
++    [ids, hiddenCount],
++  );
++
+   const userCount = useMemo(
+     () => props.items.filter((item) => item.message.role === "user").length,
+     [props.items],
+@@ -173,24 +198,24 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+   const offsets = useMemo(() => {
+     const result: number[] = [];
+     let offset = 0;
+-    props.items.forEach((item, index) => {
++    visibleItems.forEach((item, index) => {
+       result.push(offset);
+       offset +=
+-        heights.current.get(ids[index]) ??
++        heights.current.get(visibleIds[index]) ??
+         estimateHeight(item, Math.max(20, columns));
+     });
+     return result;
+-  }, [props.items, ids, columns, measureVersion]);
++  }, [visibleItems, visibleIds, columns, measureVersion]);
+ 
+   const totalHeight = useMemo(() => {
+-    if (props.items.length === 0) return 0;
+-    const last = props.items.length - 1;
++    if (visibleItems.length === 0) return 0;
++    const last = visibleItems.length - 1;
+     return (
+       offsets[last] +
+-      (heights.current.get(ids[last]) ??
+-        estimateHeight(props.items[last], Math.max(20, columns)))
++      (heights.current.get(visibleIds[last]) ??
++        estimateHeight(visibleItems[last], Math.max(20, columns)))
+     );
+-  }, [props.items, ids, offsets, columns, measureVersion]);
++  }, [visibleItems, visibleIds, offsets, columns, measureVersion]);
+ 
+   const maxScroll = Math.max(0, totalHeight - viewportHeight);
+   // When following, derive the position from the measured total instead of
+@@ -207,6 +232,27 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+     [maxScroll],
+   );
+ 
++  const revealOlderRows = useCallback(() => {
++    if (hiddenCount <= 0) return;
++    const amount = Math.min(TRANSCRIPT_BACKFILL_CHUNK, hiddenCount);
++    const revealStart = hiddenCount - amount;
++    let addedHeight = 0;
++    for (let index = revealStart; index < hiddenCount; index++) {
++      addedHeight +=
++        heights.current.get(ids[index]) ??
++        estimateHeight(props.items[index], Math.max(20, columns));
++    }
++    pendingRevealHeight.current = addedHeight;
++    setHiddenStart(revealStart);
++  }, [hiddenCount, ids, props.items, columns]);
++
++  const goHome = useCallback(() => {
++    if (hiddenCount > 0) {
++      setHiddenStart(0);
++    }
++    dispatchView({ type: "home" });
++  }, [hiddenCount]);
++
+   useLayoutEffect(() => {
+     if (userCount > previousUserCount.current) {
+       dispatchView({ type: "follow" });
+@@ -214,6 +260,40 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+     previousUserCount.current = userCount;
+   }, [userCount]);
+ 
++  // Tail-first mounting: while following the live tail, appends advance the
++  // hidden span so the mounted tail stays bounded; when the reader scrolled
++  // away the hidden span stays pinned to preserve the viewport.
++  useLayoutEffect(() => {
++    const previousLength = previousItemCount.current;
++    previousItemCount.current = props.items.length;
++    if (props.items.length === 0) {
++      if (hiddenStart !== 0) setHiddenStart(0);
++      return;
++    }
++    const delta = props.items.length - previousLength;
++    if (delta > 0 && viewRef.current.follow && hiddenStart > 0) {
++      setHiddenStart(hiddenStart + delta);
++    } else if (hiddenStart > props.items.length) {
++      setHiddenStart(Math.max(0, props.items.length - TRANSCRIPT_TAIL_ROWS));
++    }
++  }, [props.items.length, hiddenStart]);
++
++  useLayoutEffect(() => {
++    if (pendingRevealHeight.current > 0) {
++      const addedHeight = pendingRevealHeight.current;
++      pendingRevealHeight.current = 0;
++      dispatchView({ type: "scrollBy", amount: addedHeight, maxScroll });
++    }
++  }, [hiddenStart, maxScroll]);
++
++  // Reveal older rows as the reader reaches the top of the mounted window.
++  useEffect(() => {
++    if (view.follow || hiddenCount <= 0) return;
++    if (effectiveScrollTop <= 1) {
++      revealOlderRows();
++    }
++  }, [effectiveScrollTop, view.follow, hiddenCount, revealOlderRows]);
++
+   useLayoutEffect(() => {
+     dispatchView({ type: "clamp", maxScroll });
+   }, [maxScroll]);
+@@ -266,8 +346,9 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+   clickContextRef.current = {
+     effectiveScrollTop,
+     offsets,
+-    items: props.items,
+-    ids,
++    items: visibleItems,
++    baseIndex: hiddenCount,
++    ids: visibleIds,
+     heights: heights.current,
+     viewportHeight,
+     columns,
+@@ -301,7 +382,7 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+       return;
+     }
+     if (key.ctrl && !key.meta && input === "g") {
+-      dispatchView({ type: "home" });
++      goHome();
+       return;
+     }
+     if (key.ctrl && key.meta) {
+@@ -325,6 +406,10 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+         scrollBy(1);
+         return;
+       }
++      if (input.toLowerCase() === "s") {
++        setScrollbarEnabled((enabled) => !enabled);
++        return;
++      }
+     }
+   });
+ 
+@@ -352,7 +437,7 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+         } else if (navigation === "wheel-down") {
+           wheelDelta += WHEEL_STEP;
+         } else if (navigation === "home") {
+-          dispatchView({ type: "home" });
++          goHome();
+         } else if (navigation === "end") {
+           dispatchView({ type: "end", maxScroll });
+         }
+@@ -389,7 +474,10 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+             context.heights.get(context.ids[index] ?? "") ??
+             estimateHeight(context.items[index], Math.max(20, context.columns));
+           if (contentY >= start && contentY < start + height) {
+-            context.onItemClick?.(context.items[index], index);
++            context.onItemClick?.(
++              context.items[index],
++              context.baseIndex + index,
++            );
+             break;
+           }
+         }
+@@ -400,17 +488,17 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+     return () => {
+       stdin.off("data", onData);
+     };
+-  }, [stdin, scrollBy, maxScroll]);
++  }, [stdin, scrollBy, maxScroll, goHome]);
+ 
+   let startIndex = Math.max(0, lowerBound(offsets, effectiveScrollTop));
+   if (startIndex > 0 && (offsets[startIndex] ?? 0) > effectiveScrollTop) {
+     startIndex--;
+   }
+-  if (props.items.length > 0) {
+-    startIndex = Math.min(startIndex, props.items.length - 1);
++  if (visibleItems.length > 0) {
++    startIndex = Math.min(startIndex, visibleItems.length - 1);
+   }
+   const endIndex = Math.min(
+-    props.items.length,
++    visibleItems.length,
+     lowerBound(offsets, effectiveScrollTop + viewportHeight + OVERSCAN_ROWS) +
+       1,
+   );
+@@ -426,7 +514,10 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+     Math.ceil(totalHeight - (effectiveScrollTop + viewportHeight)),
+   );
+   const scrollbarVisible =
+-    totalHeight > viewportHeight && viewportHeight > 0 && maxScroll > 0;
++    scrollbarEnabled &&
++    totalHeight > viewportHeight &&
++    viewportHeight > 0 &&
++    maxScroll > 0;
+   const thumbSize = Math.max(
+     1,
+     Math.min(
+@@ -461,10 +552,15 @@ export function FullscreenTranscript(props: FullscreenTranscriptProps) {
+             marginTop={visibleTop < 0 ? visibleTop : 0}
+           >
+             {props.items.length === 0 && props.intro}
+-            {props.items.slice(startIndex, endIndex).map((item, visibleIndex) => {
+-              const index = startIndex + visibleIndex;
++            {visibleItems.slice(startIndex, endIndex).map((item, visibleIndex) => {
++              const localIndex = startIndex + visibleIndex;
++              const index = hiddenCount + localIndex;
+               return (
+-                <Box key={ids[index]} ref={getRowRef(ids[index])} flexShrink={0}>
++                <Box
++                  key={visibleIds[localIndex]}
++                  ref={getRowRef(visibleIds[localIndex])}
++                  flexShrink={0}
++                >
+                   {props.renderMessage(item, index, props.items)}
+                 </Box>
+               );
+diff --git a/extensions/cli/src/ui/components/StaticChatContent.tsx b/extensions/cli/src/ui/components/StaticChatContent.tsx
+index 7c1d84e81..05824fdc1 100644
+--- a/extensions/cli/src/ui/components/StaticChatContent.tsx
++++ b/extensions/cli/src/ui/components/StaticChatContent.tsx
+@@ -19,7 +19,7 @@ interface StaticChatContentProps {
+     item: ChatHistoryItem,
+     index: number,
+     allMessages?: ChatHistoryItem[],
+-  ) => React.ReactElement;
++  ) => React.ReactElement | null;
+   refreshTrigger?: number;
+ }
+ 
+@@ -95,7 +95,10 @@ const StaticChatContentImpl: React.FC<StaticChatContentProps> = ({
+ 
+     // Add stable messages to static items
+     stableHistory.forEach((item, index) => {
+-      staticItems.push(renderMessage(item, index, processedChatHistory));
++      const rendered = renderMessage(item, index, processedChatHistory);
++      if (rendered) {
++        staticItems.push(rendered);
++      }
+     });
+ 
+     // Pending items will be rendered dynamically outside Static
+diff --git a/extensions/cli/src/ui/hooks/useMessageRenderer.tsx b/extensions/cli/src/ui/hooks/useMessageRenderer.tsx
+index 30fc5bb5f..d70fa638f 100644
+--- a/extensions/cli/src/ui/hooks/useMessageRenderer.tsx
++++ b/extensions/cli/src/ui/hooks/useMessageRenderer.tsx
+@@ -1,15 +1,52 @@
++import { Box, Text } from "ink";
+ import React, { useCallback } from "react";
+ 
+ import type { ChatHistoryItem } from "../../../../../core/index.js";
+ import { MemoizedMessage } from "../components/MemoizedMessage.js";
++import { findToolGroup } from "../utils/toolGrouping.js";
+ import { transcriptItemKey } from "../utils/transcriptItemKey.js";
+ 
+ export function useMessageRenderer(
+   showThinking = false,
+   expandedThinkingIds: ReadonlySet<string> = new Set(),
++  expandedToolGroupIds: ReadonlySet<string> = new Set(),
++  toolGroupingEnabled = true,
+ ) {
+   const renderMessage = useCallback(
+     (item: ChatHistoryItem, index: number, allMessages?: ChatHistoryItem[]) => {
++      // Consecutive tool-only assistant turns collapse into one opencode-style
++      // summary row ("Explored: 3 reads, 2 searches") toggled on click.
++      const group =
++        toolGroupingEnabled && allMessages
++          ? findToolGroup(allMessages, index)
++          : undefined;
++      if (group) {
++        if (group.start !== index) {
++          return null;
++        }
++        const expanded = expandedToolGroupIds.has(group.key);
++        return (
++          <React.Fragment key={`tool-group-${group.key}`}>
++            <Box paddingLeft={2} marginBottom={expanded ? 0 : 1}>
++              <Text color="dim">
++                {`${expanded ? "▾" : "▸"} ${group.summary}`}
++              </Text>
++            </Box>
++            {expanded &&
++              group.items.map(({ item: memberItem, index: memberIndex }) => (
++                <MemoizedMessage
++                  key={`tool-group-member-${memberIndex}`}
++                  item={memberItem}
++                  index={memberIndex}
++                  hideBullet={true}
++                  showThinking={showThinking}
++                  expandThinking={false}
++                />
++              ))}
++          </React.Fragment>
++        );
++      }
++
+       // Generate a unique key by combining message role, content hash, and timestamp
+       // This provides a stable identifier that won't change during re-renders
+       const messageContent =
+@@ -43,7 +80,12 @@ export function useMessageRenderer(
+         />
+       );
+     },
+-    [showThinking, expandedThinkingIds],
++    [
++      showThinking,
++      expandedThinkingIds,
++      expandedToolGroupIds,
++      toolGroupingEnabled,
++    ],
+   );
+ 
+   return { renderMessage };
+diff --git a/extensions/cli/src/ui/utils/toolGrouping.test.ts b/extensions/cli/src/ui/utils/toolGrouping.test.ts
+new file mode 100644
+index 000000000..9f8e9f23e
+--- /dev/null
++++ b/extensions/cli/src/ui/utils/toolGrouping.test.ts
+@@ -0,0 +1,59 @@
++import type { ChatHistoryItem } from "../../../../../core/index.js";
++import { describe, expect, it } from "vitest";
++
++import { findToolGroup, summarizeToolGroup } from "./toolGrouping.js";
++
++function toolItem(id: string, name: string): ChatHistoryItem {
++  return {
++    message: { id, role: "assistant", content: "" },
++    contextItems: [],
++    toolCallStates: [
++      {
++        toolCallId: `call-${id}`,
++        toolCall: {
++          id: `call-${id}`,
++          type: "function",
++          function: { name, arguments: "{}" },
++        },
++        status: "done",
++      } as any,
++    ],
++  } as ChatHistoryItem;
++}
++
++describe("tool grouping", () => {
++  it("groups consecutive tool-only assistant turns and summarizes categories", () => {
++    const items = [
++      toolItem("1", "read_file"),
++      toolItem("2", "read_file_range"),
++      toolItem("3", "grep_search"),
++    ];
++    const group = findToolGroup(items, 1);
++    expect(group?.start).toBe(0);
++    expect(group?.end).toBe(2);
++    expect(group?.summary).toBe("Explored: 2 reads, 1 search");
++  });
++
++  it("does not group a single tool turn or turns separated by prose", () => {
++    const single = [toolItem("1", "read_file")];
++    expect(findToolGroup(single, 0)).toBeUndefined();
++    const separated = [
++      toolItem("1", "read_file"),
++      {
++        message: { id: "text", role: "assistant", content: "Done" },
++        contextItems: [],
++      } as ChatHistoryItem,
++      toolItem("3", "grep_search"),
++    ];
++    expect(findToolGroup(separated, 0)).toBeUndefined();
++  });
++
++  it("summarizes edits and commands too", () => {
++    expect(
++      summarizeToolGroup([
++        { item: toolItem("1", "edit_existing_file"), index: 0 },
++        { item: toolItem("2", "run_terminal_command"), index: 1 },
++      ]),
++    ).toBe("Explored: 1 edit, 1 command");
++  });
++});
+diff --git a/extensions/cli/src/ui/utils/toolGrouping.ts b/extensions/cli/src/ui/utils/toolGrouping.ts
+new file mode 100644
+index 000000000..1913d957e
+--- /dev/null
++++ b/extensions/cli/src/ui/utils/toolGrouping.ts
+@@ -0,0 +1,134 @@
++import type { ChatHistoryItem } from "../../../../../core/index.js";
++import { transcriptItemKey } from "./transcriptItemKey.js";
++
++export interface ToolGroupMember {
++  item: ChatHistoryItem;
++  index: number;
++}
++
++export interface ToolGroup {
++  start: number;
++  end: number;
++  key: string;
++  items: ToolGroupMember[];
++  summary: string;
++}
++
++function messageText(content: unknown): string {
++  if (typeof content === "string") return content;
++  if (Array.isArray(content)) {
++    return content
++      .map((part: any) => (part?.type === "text" ? (part.text ?? "") : ""))
++      .join("");
++  }
++  return "";
++}
++
++/** Assistant turns that only contain tool calls (no prose) are groupable. */
++export function isToolOnlyAssistantItem(item: ChatHistoryItem): boolean {
++  return (
++    item.message.role === "assistant" &&
++    Boolean(item.toolCallStates?.length) &&
++    messageText(item.message.content).trim() === ""
++  );
++}
++
++function categorize(name: string): "read" | "search" | "edit" | "command" | "tool" {
++  const lower = name.toLowerCase();
++  if (
++    lower.includes("read") ||
++    lower.includes("view") ||
++    lower.includes("open")
++  ) {
++    return "read";
++  }
++  if (
++    lower.includes("grep") ||
++    lower.includes("glob") ||
++    lower.includes("search") ||
++    lower === "ls" ||
++    lower.includes("list")
++  ) {
++    return "search";
++  }
++  if (
++    lower.includes("edit") ||
++    lower.includes("write") ||
++    lower.includes("create") ||
++    lower.includes("patch") ||
++    lower.includes("replace")
++  ) {
++    return "edit";
++  }
++  if (
++    lower.includes("terminal") ||
++    lower.includes("command") ||
++    lower.includes("bash") ||
++    lower.includes("shell")
++  ) {
++    return "command";
++  }
++  return "tool";
++}
++
++function plural(count: number, singular: string, pluralForm?: string): string {
++  return `${count} ${count === 1 ? singular : (pluralForm ?? `${singular}s`)}`;
++}
++
++export function summarizeToolGroup(items: ToolGroupMember[]): string {
++  const counts = { read: 0, search: 0, edit: 0, command: 0, tool: 0 };
++  for (const { item } of items) {
++    for (const state of item.toolCallStates ?? []) {
++      counts[categorize(state.toolCall.function.name)]++;
++    }
++  }
++  const parts: string[] = [];
++  if (counts.read) parts.push(plural(counts.read, "read"));
++  if (counts.search) parts.push(plural(counts.search, "search", "searches"));
++  if (counts.edit) parts.push(plural(counts.edit, "edit"));
++  if (counts.command) parts.push(plural(counts.command, "command"));
++  if (counts.tool) parts.push(plural(counts.tool, "tool"));
++  return `Explored: ${parts.join(", ")}`;
++}
++
++/**
++ * Finds the consecutive run of tool-only assistant turns containing `index`.
++ * Returns undefined when the turn is not part of a multi-turn group (a single
++ * tool turn keeps its normal per-tool rendering).
++ */
++export function findToolGroup(
++  allMessages: ChatHistoryItem[] | undefined,
++  index: number,
++): ToolGroup | undefined {
++  if (!allMessages || index < 0 || index >= allMessages.length) {
++    return undefined;
++  }
++  if (!isToolOnlyAssistantItem(allMessages[index])) {
++    return undefined;
++  }
++  let start = index;
++  while (start > 0 && isToolOnlyAssistantItem(allMessages[start - 1])) {
++    start--;
++  }
++  let end = index;
++  while (
++    end + 1 < allMessages.length &&
++    isToolOnlyAssistantItem(allMessages[end + 1])
++  ) {
++    end++;
++  }
++  if (end - start + 1 < 2) {
++    return undefined;
++  }
++  const items: ToolGroupMember[] = [];
++  for (let i = start; i <= end; i++) {
++    items.push({ item: allMessages[i], index: i });
++  }
++  return {
++    start,
++    end,
++    key: transcriptItemKey(allMessages[start], start),
++    items,
++    summary: summarizeToolGroup(items),
++  };
++}
+diff --git a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx b/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
+index 171db5732..e7650df4c 100644
+--- a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
++++ b/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
+@@ -88,7 +88,7 @@ function ThinkingBlockPeek({
+             onClick={() => setOpen(!effectiveOpen)}
+           >
+             {inProgress ? (
+-              <span>
++              <span className="animate-pulse">
+                 {redactedThinking ? "Redacted Thinking" : "Thinking"}
+                 <AnimatedEllipsis />
+               </span>
+@@ -106,32 +106,46 @@ function ThinkingBlockPeek({
+             )}
+           </Button>
+         </div>
+-        <div
+-          id={`thinking-block-content-${index}`}
+-          ref={scrollRef}
+-          className={`no-scrollbar overscroll-contain overflow-y-auto transition-opacity duration-200 ${
+-            effectiveOpen ? "max-h-[150px] opacity-100" : "max-h-0 opacity-0"
+-          }`}
+-        >
+-          <div ref={contentRef}>
+-            {redactedThinking ? (
+-              <div className="text-description pl-5 text-xs italic">
+-                Thinking content redacted due to safety reasons.
+-              </div>
+-            ) : inProgress ? (
+-              <div className="text-description max-w-full whitespace-pre-wrap break-words px-1 text-xs">
+-                {content}
+-              </div>
+-            ) : (
+-              <MarkdownWrapper>
+-                <StyledMarkdownPreview
+-                  isRenderingInStepContainer
+-                  source={content}
+-                  itemIndex={index}
+-                />
+-              </MarkdownWrapper>
+-            )}
++        <div className="relative">
++          <div
++            id={`thinking-block-content-${index}`}
++            ref={scrollRef}
++            className={`no-scrollbar overscroll-contain overflow-y-auto transition-opacity duration-200 ${
++              effectiveOpen ? "max-h-[150px] opacity-100" : "max-h-0 opacity-0"
++            }`}
++          >
++            <div ref={contentRef}>
++              {redactedThinking ? (
++                <div className="text-description pl-5 text-xs italic">
++                  Thinking content redacted due to safety reasons.
++                </div>
++              ) : inProgress ? (
++                <div className="text-description max-w-full whitespace-pre-wrap break-words px-1 text-xs">
++                  {content}
++                </div>
++              ) : (
++                <MarkdownWrapper>
++                  <StyledMarkdownPreview
++                    isRenderingInStepContainer
++                    source={content}
++                    itemIndex={index}
++                  />
++                </MarkdownWrapper>
++              )}
++            </div>
+           </div>
++          {effectiveOpen && (
++            <>
++              <div
++                aria-hidden="true"
++                className="pointer-events-none absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-[var(--vscode-editor-background)] to-transparent"
++              />
++              <div
++                aria-hidden="true"
++                className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-[var(--vscode-editor-background)] to-transparent"
++              />
++            </>
++          )}
+         </div>
+       </div>
+     </div>
+diff --git a/gui/src/hooks/ParallelListeners.tsx b/gui/src/hooks/ParallelListeners.tsx
+index 7471dd1a0..6f5a8db62 100644
+--- a/gui/src/hooks/ParallelListeners.tsx
++++ b/gui/src/hooks/ParallelListeners.tsx
+@@ -1,7 +1,11 @@
+ import { useCallback, useContext, useEffect, useRef, useState } from "react";
++import { useStore } from "react-redux";
+ import { IdeMessengerContext } from "../context/IdeMessenger";
+ 
+ import { FromCoreProtocol } from "core/protocol";
++import { Session } from "core";
++import { selectSelectedChatModel } from "../redux/slices/configSlice";
++import { RootState } from "../redux/store";
+ import { useAppDispatch, useAppSelector } from "../redux/hooks";
+ import { setConfigLoading, setConfigResult } from "../redux/slices/configSlice";
+ import { setLastNonEditSessionEmpty } from "../redux/slices/editState";
+@@ -41,6 +45,7 @@ import { useWebviewListener } from "./useWebviewListener";
+ function ParallelListeners() {
+   const dispatch = useAppDispatch();
+   const ideMessenger = useContext(IdeMessengerContext);
++  const store = useStore<RootState>();
+   const history = useAppSelector((store) => store.session.history);
+   const isInEdit = useAppSelector((store) => store.session.isInEdit);
+   const selectedProfileId = useAppSelector(
+@@ -129,7 +134,29 @@ function ParallelListeners() {
+         // Init to run on initial config load
+         ideMessenger.post("docs/initStatuses", undefined);
+         void dispatch(updateFileSymbolsFromHistory());
+-        void dispatch(refreshSessionMetadata({}));
++        void (async () => {
++          const refreshed = await dispatch(refreshSessionMetadata({}));
++          if (!refreshSessionMetadata.fulfilled.match(refreshed)) {
++            return;
++          }
++          const metadata = refreshed.payload ?? [];
++          const state = store.getState();
++          // Restore the most recent on-disk session when the persisted
++          // session id no longer has a file (crash, upgrade, wiped state).
++          if (
++            state.session.history.length === 0 &&
++            !state.session.isInEdit &&
++            metadata.length > 0 &&
++            !metadata.some((s) => s.sessionId === state.session.id)
++          ) {
++            await dispatch(
++              loadSession({
++                sessionId: metadata[0].sessionId,
++                saveCurrentSession: false,
++              }),
++            );
++          }
++        })();
+ 
+         // This triggers sending pending status to the GUI for relevant docs indexes
+         clearInterval(interval);
+@@ -258,6 +285,42 @@ function ParallelListeners() {
+     migrateLocalStorage(dispatch);
+   }, []);
+ 
++  // Best-effort persistence when the webview is hidden or VS Code closes
++  // mid-turn: fire-and-forget, the extension host still has the webview alive
++  // long enough to process this message.
++  useEffect(() => {
++    const persistSnapshot = () => {
++      const state = store.getState();
++      const session = state.session;
++      if (session.isInEdit || session.history.length === 0) {
++        return;
++      }
++      const selectedChatModel = selectSelectedChatModel(state);
++      const payload: Session = {
++        sessionId: session.id,
++        title: session.title,
++        workspaceDirectory: window.workspacePaths?.[0] || "",
++        history: session.history as any,
++        mode: session.mode,
++        chatModelTitle: selectedChatModel?.title ?? null,
++      };
++      ideMessenger.post("history/save", payload);
++    };
++    const onVisibilityChange = () => {
++      if (document.visibilityState === "hidden") {
++        persistSnapshot();
++      }
++    };
++    window.addEventListener("pagehide", persistSnapshot);
++    window.addEventListener("beforeunload", persistSnapshot);
++    document.addEventListener("visibilitychange", onVisibilityChange);
++    return () => {
++      window.removeEventListener("pagehide", persistSnapshot);
++      window.removeEventListener("beforeunload", persistSnapshot);
++      document.removeEventListener("visibilitychange", onVisibilityChange);
++    };
++  }, [ideMessenger, store]);
++
+   return <></>;
+ }
+ 
+diff --git a/gui/src/pages/gui/Chat.tsx b/gui/src/pages/gui/Chat.tsx
+index 54b3823c3..745715e5e 100644
+--- a/gui/src/pages/gui/Chat.tsx
++++ b/gui/src/pages/gui/Chat.tsx
+@@ -4,6 +4,7 @@ import {
+ } from "@heroicons/react/24/outline";
+ import { Editor, JSONContent } from "@tiptap/react";
+ import { ChatHistoryItem, InputModifiers } from "core";
++import { PROTOCOL_STALLED_MESSAGE } from "core/util/agentStreamRecovery";
+ import { renderChatMessage } from "core/util/messageContent";
+ import {
+   useCallback,
+@@ -56,6 +57,7 @@ import { cancelStream } from "../../redux/thunks/cancelStream";
+ import { getLocalStorage, setLocalStorage } from "../../util/localStorage";
+ import { EmptyChatBody } from "./EmptyChatBody";
+ import { ExploreDialogWatcher } from "./ExploreDialogWatcher";
++import { TaskHeader } from "./TaskHeader";
+ import {
+   VirtualizedHistory,
+   type VirtualizedHistoryHandle,
+@@ -484,6 +486,7 @@ export function Chat() {
+   return (
+     <>
+       {!!showSessionTabs && !isInEdit && <TabBar ref={tabsRef} />}
++      {!isInEdit && <TaskHeader />}
+       {widget}
+ 
+       <StepsDiv
+@@ -541,8 +544,7 @@ export function Chat() {
+       <div className={"relative min-w-0 shrink-0"}>
+         {pendingProtocolRecovery && (
+           <div className="mx-2 mt-1 rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs text-description">
+-            Réponse incomplète : le modèle n'a pas émis d'appel d'outil. Tapez
+-            « continue » pour reprendre l'action en cours.
++            {PROTOCOL_STALLED_MESSAGE}
+           </div>
+         )}
+         <ContinueInputBox
+diff --git a/gui/src/pages/gui/TaskHeader.tsx b/gui/src/pages/gui/TaskHeader.tsx
+new file mode 100644
+index 000000000..2604b3424
+--- /dev/null
++++ b/gui/src/pages/gui/TaskHeader.tsx
+@@ -0,0 +1,72 @@
++import { useAppDispatch, useAppSelector } from "../../redux/hooks";
++import { selectSelectedChatModel } from "../../redux/slices/configSlice";
++import { setMode } from "../../redux/slices/sessionSlice";
++
++/**
++ * Compact task header always visible above the transcript: current model,
++ * clickable mode toggle and persistent context-window meter (Cline parity).
++ */
++export function TaskHeader() {
++  const dispatch = useAppDispatch();
++  const selectedModel = useAppSelector(selectSelectedChatModel);
++  const mode = useAppSelector((state) => state.session.mode);
++  const contextPercentage = useAppSelector(
++    (state) => state.session.contextPercentage,
++  );
++  const isPruned = useAppSelector((state) => state.session.isPruned);
++  const percent = Math.max(
++    0,
++    Math.min(100, Math.round((contextPercentage ?? 0) * 100)),
++  );
++  const modelLabel =
++    selectedModel?.title ?? selectedModel?.model ?? "No model selected";
++  const modeLabel = mode === "chat" ? "Chat" : mode === "agent" ? "Agent" : "Plan";
++
++  const cycleMode = () => {
++    dispatch(
++      setMode(mode === "chat" ? "plan" : mode === "plan" ? "agent" : "chat"),
++    );
++  };
++
++  return (
++    <div
++      data-testid="task-header"
++      className="border-border bg-editor flex min-w-0 shrink-0 items-center justify-between gap-2 border-b px-2 py-1 text-xs"
++    >
++      <div className="flex min-w-0 items-center gap-2">
++        <span
++          data-testid="task-header-model"
++          title={modelLabel}
++          className="bg-lightgray/20 text-description max-w-48 truncate rounded-full px-2 py-0.5"
++        >
++          {modelLabel}
++        </span>
++        <button
++          type="button"
++          data-testid="task-header-mode"
++          title="Switch mode (Ctrl/Cmd+.)"
++          onClick={cycleMode}
++          className="bg-lightgray/20 text-description cursor-pointer rounded-full border-none px-2 py-0.5 transition-colors hover:brightness-110"
++        >
++          {`Mode: ${modeLabel}`}
++        </button>
++      </div>
++      <div
++        data-testid="task-header-context"
++        title={`${percent}% of context filled${isPruned ? " (oldest messages are being removed)" : ""}`}
++        className="flex shrink-0 items-center gap-1.5"
++      >
++        <span className="text-description">Context</span>
++        <div className="bg-command-border relative h-1.5 w-16 overflow-hidden rounded">
++          <div
++            className={`absolute bottom-0 left-0 top-0 transition-[width] duration-300 ease-in-out ${isPruned ? "bg-error" : "bg-description"}`}
++            style={{ width: `${percent}%` }}
++          />
++        </div>
++        <span className="text-description w-8 text-right tabular-nums">
++          {percent}%
++        </span>
++      </div>
++    </div>
++  );
++}
+diff --git a/gui/src/pages/gui/ToolCallDiv/EditFile.diff.test.ts b/gui/src/pages/gui/ToolCallDiv/EditFile.diff.test.ts
+new file mode 100644
+index 000000000..a7a92f38a
+--- /dev/null
++++ b/gui/src/pages/gui/ToolCallDiv/EditFile.diff.test.ts
+@@ -0,0 +1,21 @@
++import { diffLines } from "diff";
++import { describe, expect, it } from "vitest";
++
++import { buildDiffRows } from "./EditFile";
++
++describe("EditFile diff rows", () => {
++  it("numbers added and removed lines and keeps +/- markers", () => {
++    const rows = buildDiffRows(
++      diffLines("line1\nline2\nline3\n", "line1\nLINE-TWO\nline3\n"),
++    );
++    const removed = rows.find((row) => row.kind === "removed");
++    const added = rows.find((row) => row.kind === "added");
++    expect(removed).toMatchObject({ oldLine: 2, text: "line2" });
++    expect(added).toMatchObject({ newLine: 2, text: "LINE-TWO" });
++    expect(rows.some((row) => row.kind === "same" && row.oldLine === 1 && row.newLine === 1)).toBe(
++      true,
++    );
++    expect(rows.filter((row) => row.kind === "added")).toHaveLength(1);
++    expect(rows.filter((row) => row.kind === "removed")).toHaveLength(1);
++  });
++});
+diff --git a/gui/src/pages/gui/ToolCallDiv/EditFile.tsx b/gui/src/pages/gui/ToolCallDiv/EditFile.tsx
+index eaa614a44..3fb03dd6a 100644
+--- a/gui/src/pages/gui/ToolCallDiv/EditFile.tsx
++++ b/gui/src/pages/gui/ToolCallDiv/EditFile.tsx
+@@ -1,6 +1,22 @@
++import { ChevronDownIcon } from "@heroicons/react/24/outline";
+ import { ContextItem, ToolCallState } from "core";
++import { renderContextItems } from "core/util/messageContent";
++import { getUriPathBasename } from "core/util/uri";
++import { diffLines } from "diff";
++import { useContext, useEffect, useMemo, useRef, useState } from "react";
++import { ApplyActions } from "../../../components/StyledMarkdownPreview/StepContainerPreToolbar/ApplyActions";
++import { FileInfo } from "../../../components/StyledMarkdownPreview/StepContainerPreToolbar/FileInfo";
++import { IdeMessengerContext } from "../../../context/IdeMessenger";
++import { useAppDispatch, useAppSelector } from "../../../redux/hooks";
++import {
++  selectApplyStateByToolCallId,
++  selectToolCallById,
++} from "../../../redux/selectors/selectToolCalls";
++import { updateApplyState } from "../../../redux/slices/sessionSlice";
++import { cancelToolCallThunk } from "../../../redux/thunks/cancelToolCall";
+ import { getMarkdownLanguageTagForFile } from "core/util";
+ import StyledMarkdownPreview from "../../../components/StyledMarkdownPreview";
++import { getStatusIcon } from "./utils";
+ 
+ type EditToolCallProps = {
+   showToolCallStatusIcon?: boolean;
+@@ -12,23 +28,296 @@ type EditToolCallProps = {
+   status?: ToolCallState["status"];
+ };
+ 
++const MAX_SAME_LINES = 8;
++
++function splitDiffLines(value: string): string[] {
++  const lines = value.split("\n");
++  if (lines.length > 0 && lines[lines.length - 1] === "") {
++    lines.pop();
++  }
++  return lines;
++}
++
++export interface DiffRow {
++  kind: "same" | "added" | "removed" | "ellipsis";
++  oldLine?: number;
++  newLine?: number;
++  text?: string;
++}
++
++export function buildDiffRows(
++  parts: ReturnType<typeof diffLines>,
++): DiffRow[] {
++  const rows: DiffRow[] = [];
++  let oldLine = 1;
++  let newLine = 1;
++  parts.forEach((part, index) => {
++    const lines = splitDiffLines(part.value ?? "");
++    if (part.added) {
++      for (const text of lines) {
++        rows.push({ kind: "added", newLine: newLine++, text });
++      }
++    } else if (part.removed) {
++      for (const text of lines) {
++        rows.push({ kind: "removed", oldLine: oldLine++, text });
++      }
++    } else {
++      const isFirst = index === 0;
++      const isLast = index === parts.length - 1;
++      const showStartEllipsis = isFirst && lines.length > MAX_SAME_LINES;
++      const showEndEllipsis = isLast && lines.length > MAX_SAME_LINES;
++      const showMiddleEllipses =
++        !isFirst && !isLast && lines.length > MAX_SAME_LINES * 2 + 1;
++      const startLines = showStartEllipsis
++        ? lines.slice(-MAX_SAME_LINES)
++        : showMiddleEllipses || showEndEllipsis
++          ? lines.slice(0, MAX_SAME_LINES)
++          : lines;
++      const endLines = showMiddleEllipses ? lines.slice(-MAX_SAME_LINES) : [];
++
++      if (showStartEllipsis && startLines.length > 0) {
++        rows.push({ kind: "ellipsis" });
++      }
++      for (const text of startLines) {
++        rows.push({
++          kind: "same",
++          oldLine: oldLine++,
++          newLine: newLine++,
++          text,
++        });
++      }
++      if (showMiddleEllipses) {
++        rows.push({ kind: "ellipsis" });
++      }
++      for (const text of endLines) {
++        rows.push({
++          kind: "same",
++          oldLine: oldLine++,
++          newLine: newLine++,
++          text,
++        });
++      }
++      if (showEndEllipsis && endLines.length === 0) {
++        rows.push({ kind: "ellipsis" });
++      }
++    }
++  });
++  return rows;
++}
++
+ export function EditFile(props: EditToolCallProps) {
++  const ideMessenger = useContext(IdeMessengerContext);
++  const dispatch = useAppDispatch();
++  const toolCallId = props.toolCallId;
++  const applyState = useAppSelector((state) =>
++    toolCallId ? selectApplyStateByToolCallId(state, toolCallId) : undefined,
++  );
++  const toolCallState = useAppSelector((state) =>
++    toolCallId ? selectToolCallById(state, toolCallId) : undefined,
++  );
++  const [isExpanded, setIsExpanded] = useState(true);
++  const scrollRef = useRef<HTMLDivElement>(null);
++  const followBottomRef = useRef(true);
++
++  const originalContent = applyState?.originalFileContent;
++  const updatedContent = applyState?.fileContent ?? props.changes;
++  const diffResult = useMemo(() => {
++    if (
++      typeof originalContent !== "string" ||
++      typeof updatedContent !== "string" ||
++      !originalContent ||
++      originalContent === updatedContent
++    ) {
++      return undefined;
++    }
++    return diffLines(originalContent, updatedContent);
++  }, [originalContent, updatedContent]);
++
++  const diffRows = useMemo(
++    () => (diffResult ? buildDiffRows(diffResult) : []),
++    [diffResult],
++  );
++
++  const diffStats = useMemo(() => {
++    let added = 0;
++    let removed = 0;
++    for (const row of diffRows) {
++      if (row.kind === "added") added++;
++      else if (row.kind === "removed") removed++;
++    }
++    return { added, removed };
++  }, [diffRows]);
++
++  // Auto-follow the streaming diff unless the user scrolled up.
++  useEffect(() => {
++    const node = scrollRef.current;
++    if (!node) return;
++    const streaming =
++      applyState?.status === "streaming" || props.status === "calling";
++    if (streaming && followBottomRef.current) {
++      node.scrollTop = node.scrollHeight;
++    }
++  }, [updatedContent, applyState?.status, props.status]);
++
+   if (!props.relativeFilePath) {
+     return null;
+   }
+ 
+-  const src = `\`\`\`${getMarkdownLanguageTagForFile(props.relativeFilePath)} ${props.relativeFilePath}${props.changes ? "\n" + props.changes + "\n" : "\n"}\`\`\``;
++  // Before apply state carries the original file content we cannot compute a
++  // real diff: keep the readable code block preview.
++  if (!diffResult) {
++    const src = `\`\`\`${getMarkdownLanguageTagForFile(props.relativeFilePath)} ${props.relativeFilePath}${props.changes ? "\n" + props.changes + "\n" : "\n"}\`\`\``;
++    return (
++      <StyledMarkdownPreview
++        showToolCallStatusIcon={props.showToolCallStatusIcon}
++        expandCodeblocks={false}
++        isRenderingInStepContainer
++        disableManualApply
++        source={src}
++        toolCallId={props.toolCallId}
++        itemIndex={props.historyIndex}
++        collapsible={true}
++      />
++    );
++  }
++
++  const displayName =
++    getUriPathBasename(props.relativeFilePath) || props.relativeFilePath;
++  const liveStatus = toolCallState?.status ?? props.status;
+ 
+   return (
+-    <StyledMarkdownPreview
+-      showToolCallStatusIcon={props.showToolCallStatusIcon}
+-      expandCodeblocks={false}
+-      isRenderingInStepContainer
+-      disableManualApply
+-      source={src}
+-      toolCallId={props.toolCallId}
+-      itemIndex={props.historyIndex}
+-      collapsible={true}
+-    />
++    <div className="outline-command-border -outline-offset-0.5 rounded-default bg-editor mx-2 my-1 flex min-w-0 flex-col outline outline-1">
++      <div
++        className={`find-widget-skip bg-editor sticky -top-2 z-10 m-0 flex cursor-pointer items-center justify-between gap-3 px-1.5 py-1 ${isExpanded ? "rounded-t-default border-command-border border-b" : "rounded-default"}`}
++        onClick={() => setIsExpanded((prev) => !prev)}
++      >
++        <div className="flex min-w-0 flex-1 flex-row items-center gap-2 text-xs">
++          <div className="flex min-w-0 flex-row items-center">
++            {liveStatus && (
++              <div
++                className={`mr-1 h-4 w-4 flex-shrink-0 ${toolCallState?.output ? "cursor-pointer" : ""}`}
++                onClick={(e) => {
++                  if (toolCallState?.output) {
++                    e.stopPropagation();
++                    ideMessenger.post("showVirtualFile", {
++                      name: "Edit output",
++                      content: renderContextItems(toolCallState.output),
++                    });
++                  }
++                }}
++              >
++                {getStatusIcon(liveStatus)}
++              </div>
++            )}
++            <ChevronDownIcon
++              data-testid="toggle-edit-file-diff"
++              className={`text-lightgray h-3.5 w-3.5 flex-shrink-0 cursor-pointer select-none transition-all hover:brightness-125 ${
++                isExpanded ? "rotate-0" : "-rotate-90"
++              }`}
++            />
++            <FileInfo
++              filepath={displayName}
++              onClick={(e) => {
++                if (!applyState?.filepath) return;
++                e.stopPropagation();
++                ideMessenger.post("openFile", { path: applyState.filepath });
++              }}
++            />
++          </div>
++          <div className="flex items-center gap-1 font-mono text-xs">
++            {diffStats.added > 0 && (
++              <span className="text-success">+{diffStats.added}</span>
++            )}
++            {diffStats.removed > 0 && (
++              <span className="text-error">-{diffStats.removed}</span>
++            )}
++          </div>
++        </div>
++        {applyState && toolCallId && (
++          <div className="flex shrink-0 items-center">
++            <ApplyActions
++              onClickAccept={() => {
++                if (!applyState.filepath) return;
++                ideMessenger.post(`acceptDiff`, {
++                  filepath: applyState.filepath,
++                  streamId: applyState.streamId,
++                });
++              }}
++              onClickReject={() => {
++                dispatch(updateApplyState({ ...applyState, accepted: false }));
++                void dispatch(cancelToolCallThunk({ toolCallId }));
++                if (applyState.filepath) {
++                  ideMessenger.post(`rejectDiff`, {
++                    filepath: applyState.filepath,
++                    streamId: applyState.streamId,
++                  });
++                }
++              }}
++              disableManualApply={true}
++              applyState={applyState}
++            />
++          </div>
++        )}
++      </div>
++      {isExpanded && (
++        <div
++          ref={scrollRef}
++          onScroll={(e) => {
++            const el = e.currentTarget;
++            followBottomRef.current =
++              el.scrollHeight - el.scrollTop - el.clientHeight < 8;
++          }}
++          className="max-h-72 overflow-auto"
++        >
++          <pre className="bg-editor m-0 w-fit min-w-full text-xs leading-tight whitespace-pre">
++            {diffRows.map((row, index) => {
++              if (row.kind === "ellipsis") {
++                return (
++                  <div
++                    key={index}
++                    className="text-description-muted select-none px-3 py-px font-mono"
++                  >
++                    ⋮
++                  </div>
++                );
++              }
++              const stripe =
++                row.kind === "added"
++                  ? "border-l-4 border-green-600 bg-green-600/20"
++                  : row.kind === "removed"
++                    ? "border-l-4 border-red-900 bg-red-900/30"
++                    : "";
++              const sign =
++                row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " ";
++              const signClass =
++                row.kind === "added"
++                  ? "text-green-600"
++                  : row.kind === "removed"
++                    ? "text-red-600"
++                    : "text-description-muted";
++              return (
++                <div
++                  key={index}
++                  className={`flex font-mono text-xs ${stripe}`}
++                >
++                  <span className="text-description-muted w-9 flex-shrink-0 select-none pr-1 text-right">
++                    {row.oldLine ?? ""}
++                  </span>
++                  <span className="text-description-muted w-9 flex-shrink-0 select-none pr-1 text-right">
++                    {row.newLine ?? ""}
++                  </span>
++                  <span className={`w-3 flex-shrink-0 select-none ${signClass}`}>
++                    {sign}
++                  </span>
++                  <span className="text-foreground flex-1 whitespace-pre px-1">
++                    {row.text}
++                  </span>
++                </div>
++              );
++            })}
++          </pre>
++        </div>
++      )}
++    </div>
+   );
+ }
+diff --git a/gui/src/pages/gui/useAutoScroll.ts b/gui/src/pages/gui/useAutoScroll.ts
+deleted file mode 100644
+index 236ca9f76..000000000
+--- a/gui/src/pages/gui/useAutoScroll.ts
++++ /dev/null
+@@ -1,61 +0,0 @@
+-import { useEffect, useMemo, useState } from "react";
+-import { ChatHistoryItemWithMessageId } from "../../redux/slices/sessionSlice";
+-
+-/**
+- * Only reset scroll state when a new user message is added to the chat.
+- * We don't want to auto-scroll on new tool response messages.
+- */
+-function getNumUserMsgs(history: ChatHistoryItemWithMessageId[]) {
+-  return history.filter((msg) => msg.message.role === "user").length;
+-}
+-
+-export const useAutoScroll = (
+-  ref: React.RefObject<HTMLDivElement>,
+-  history: ChatHistoryItemWithMessageId[],
+-) => {
+-  const [userHasScrolled, setUserHasScrolled] = useState(false);
+-  const numUserMsgs = useMemo(() => getNumUserMsgs(history), [history.length]);
+-
+-  useEffect(() => {
+-    setUserHasScrolled(false);
+-  }, [numUserMsgs]);
+-
+-  useEffect(() => {
+-    if (!ref.current || history.length === 0) return;
+-
+-    const handleScroll = () => {
+-      const elem = ref.current;
+-      if (!elem) return;
+-
+-      const isAtBottom =
+-        Math.abs(elem.scrollHeight - elem.scrollTop - elem.clientHeight) < 1;
+-
+-      /**
+-       * We stop auto scrolling if a user manually scrolled up.
+-       * We resume auto scrolling if a user manually scrolled to the bottom.
+-       */
+-      setUserHasScrolled(!isAtBottom);
+-    };
+-
+-    const resizeObserver = new ResizeObserver(() => {
+-      const elem = ref.current;
+-      if (!elem || userHasScrolled) return;
+-      elem.scrollTop = elem.scrollHeight;
+-    });
+-
+-    ref.current.addEventListener("scroll", handleScroll);
+-
+-    // Observe the container
+-    resizeObserver.observe(ref.current);
+-
+-    // Observe all immediate children
+-    Array.from(ref.current.children).forEach((child) => {
+-      resizeObserver.observe(child);
+-    });
+-
+-    return () => {
+-      resizeObserver.disconnect();
+-      ref.current?.removeEventListener("scroll", handleScroll);
+-    };
+-  }, [ref, history.length, userHasScrolled]);
+-};
+diff --git a/gui/src/redux/thunks/callToolById.ts b/gui/src/redux/thunks/callToolById.ts
+index 41ef74a2c..ccb63327e 100644
+--- a/gui/src/redux/thunks/callToolById.ts
++++ b/gui/src/redux/thunks/callToolById.ts
+@@ -7,7 +7,11 @@ import {
+ } from "core/tools/toolCallSanitization";
+ import { buildToolUsageReminder } from "core/tools/toolArgumentValidation";
+ import { ContinueError, ContinueErrorReason } from "core/util/errors";
+-import { isAttemptCompletionToolName } from "core/util/agentStreamRecovery";
++import {
++  createProtocolLoopState,
++  isAttemptCompletionToolName,
++  recordToolCallLoop,
++} from "core/util/agentStreamRecovery";
+ 
+ import { getToolDeclarationMode } from "../util/toolDeclarationMode";
+ 
+@@ -91,43 +95,44 @@ export const callToolById = createAsyncThunk<
+     return;
+   }
+ 
+-  const repeatedSignature = JSON.stringify({
+-    name: toolCallState.toolCall.function.name,
+-    arguments: toolCallState.parsedArgs ?? {},
+-  });
+   // Count only a consecutive run of the same call since the last user
+-  // message. A previous implementation counted the whole session history, so
+-  // reading a file again after an edit could be blocked as a "repeat".
+-  const signatures: string[] = [];
++  // message, through the shared loop detector so CLI and GUI warn (3) and stop
++  // (5) identically.
++  const callsSinceLastUser: Array<{ name: string; args: unknown }> = [];
+   for (const item of state.session.history) {
+     if (item.message.role === "user") {
+-      signatures.length = 0;
++      callsSinceLastUser.length = 0;
+       continue;
+     }
+     if (item.message.role !== "assistant" || !item.message.toolCalls) {
+       continue;
+     }
+     for (const toolCall of item.message.toolCalls) {
+-      if (!toolCall.function) {
++      const toolName = toolCall.function?.name;
++      if (!toolCall.function || !toolName) {
+         continue;
+       }
+-      signatures.push(
+-        JSON.stringify({
+-          name: toolCall.function.name,
+-          arguments: tryParseToolArguments(toolCall.function.arguments) ?? {},
+-        }),
+-      );
++      callsSinceLastUser.push({
++        name: toolName,
++        args: tryParseToolArguments(toolCall.function.arguments) ?? {},
++      });
+     }
+   }
+ 
+-  let repeatedCount = 0;
+-  for (let i = signatures.length - 1; i >= 0; i--) {
+-    if (signatures[i] !== repeatedSignature) {
+-      break;
+-    }
+-    repeatedCount++;
++  let loopState = createProtocolLoopState();
++  let loopResult: ReturnType<typeof recordToolCallLoop> = {
++    state: loopState,
++    count: 0,
++    hardStop: false,
++  };
++  for (const call of callsSinceLastUser) {
++    loopResult = recordToolCallLoop(loopState, call.name, call.args);
++    loopState = loopResult.state;
++  }
++  if (loopResult.warning) {
++    extra.ideMessenger.post("showToast", ["warning", loopResult.warning]);
+   }
+-  if (repeatedCount >= 5) {
++  if (loopResult.hardStop) {
+     dispatch(
+       errorToolCall({
+         toolCallId,
+@@ -136,8 +141,7 @@ export const callToolById = createAsyncThunk<
+             icon: "problems",
+             name: "Repeated tool call stopped",
+             description: "No progress",
+-            content:
+-              "The same tool call was repeated 5 times in a row. Stop and provide a summary or ask for clarification.",
++            content: `The same tool call was repeated ${loopResult.count} times in a row. Stop and provide a summary or ask for clarification.`,
+             hidden: false,
+           },
+         ],
+diff --git a/gui/src/redux/thunks/session.ts b/gui/src/redux/thunks/session.ts
+index fd33187c5..f40005fb2 100644
+--- a/gui/src/redux/thunks/session.ts
++++ b/gui/src/redux/thunks/session.ts
+@@ -76,7 +76,13 @@ export const updateSession = createAsyncThunk<void, Session, ThunkApiType>(
+         title: session.title,
+       }),
+     ); // optimistic session metadata update
+-    await extra.ideMessenger.request("history/save", session);
++    const saveResult = await extra.ideMessenger.request(
++      "history/save",
++      session,
++    );
++    if (saveResult.status === "error") {
++      throw new Error(`Failed to save session history: ${saveResult.error}`);
++    }
+     await dispatch(refreshSessionMetadata({}));
+   },
+ );
+diff --git a/gui/src/redux/thunks/streamNormalInput.ts b/gui/src/redux/thunks/streamNormalInput.ts
+index 3c46e7c96..d6f46a310 100644
+--- a/gui/src/redux/thunks/streamNormalInput.ts
++++ b/gui/src/redux/thunks/streamNormalInput.ts
+@@ -3,11 +3,11 @@ import { LLMFullCompletionOptions, ModelDescription } from "core";
+ import { applyReasoningMode, ReasoningMode } from "core/llm/reasoningMode";
+ import { getRuleId } from "core/llm/rules/getSystemMessageWithRules";
+ import {
++  buildIncompleteFinishCorrection,
++  buildInvalidToolCallCorrection,
+   buildProtocolCorrection,
+   classifyAgentStreamTerminalResult,
+   createProtocolLoopState,
+-  finishReasonLabel,
+-  isIncompleteFinishReason,
+   recordAnnouncement,
+   type AgentStreamRecoveryReason,
+   type ProtocolLoopState,
+@@ -165,6 +165,7 @@ export const streamNormalInput = createAsyncThunk<
+     recoveryReason?: AgentStreamRecoveryReason;
+     recoveryPreviousOutput?: string;
+     recoveryRepeatedAnnouncement?: boolean;
++    recoveryFinishReason?: string;
+     protocolState?: ProtocolLoopState;
+   },
+   ThunkApiType
+@@ -178,6 +179,7 @@ export const streamNormalInput = createAsyncThunk<
+       recoveryReason,
+       recoveryPreviousOutput,
+       recoveryRepeatedAnnouncement,
++      recoveryFinishReason,
+       protocolState,
+     },
+     { dispatch, extra, getState },
+@@ -285,19 +287,25 @@ export const streamNormalInput = createAsyncThunk<
+     if (recoveryReason) {
+       const previous = (recoveryPreviousOutput ?? "").trim();
+       const correction =
+-        recoveryReason === "invalid-tool-call"
+-          ? `[ERROR] The previous tool call was malformed or invalid. ${buildProtocolCorrection({
+-              format: protocolFormat,
++        recoveryReason === "incomplete-finish"
++          ? buildIncompleteFinishCorrection({
+               previousOutput: previous,
+               attempt: Math.max(1, recoveryCount),
+-              repeatedAnnouncement: recoveryRepeatedAnnouncement,
+-            })}`
+-          : buildProtocolCorrection({
+-              format: protocolFormat,
+-              previousOutput: previous,
+-              attempt: Math.max(1, recoveryCount),
+-              repeatedAnnouncement: recoveryRepeatedAnnouncement,
+-            });
++              finishReason: recoveryFinishReason ?? "length",
++            })
++          : recoveryReason === "invalid-tool-call"
++            ? buildInvalidToolCallCorrection({
++                format: protocolFormat,
++                previousOutput: previous,
++                attempt: Math.max(1, recoveryCount),
++                repeatedAnnouncement: recoveryRepeatedAnnouncement,
++              })
++            : buildProtocolCorrection({
++                format: protocolFormat,
++                previousOutput: previous,
++                attempt: Math.max(1, recoveryCount),
++                repeatedAnnouncement: recoveryRepeatedAnnouncement,
++              });
+       completionMessages = [
+         ...messages,
+         {
+@@ -504,15 +512,6 @@ export const streamNormalInput = createAsyncThunk<
+           tool.function?.name === "attempt_completion" ||
+           tool.function?.name === "AttemptCompletion",
+       );
+-      if (
+-        isIncompleteFinishReason(finishReason) &&
+-        attemptToolCalls.length === 0 &&
+-        !streamAborter.signal.aborted
+-      ) {
+-        throw new Error(
+-          `The model stream ended with finish_reason=${finishReasonLabel(finishReason)}. The turn was incomplete; continue the task or adjust maxTokens/reasoning settings.`,
+-        );
+-      }
+       const terminalResult = classifyAgentStreamTerminalResult({
+         visibleOutput,
+         sawReasoning,
+@@ -550,6 +549,7 @@ export const streamNormalInput = createAsyncThunk<
+               recoveryReason: terminalResult.reason,
+               recoveryPreviousOutput: visibleOutput,
+               recoveryRepeatedAnnouncement: announcement.repeated,
++              recoveryFinishReason: finishReason,
+               protocolState: announcement.state,
+             }),
+           ),
+diff --git a/gui/src/redux/thunks/streamResponse.test.ts b/gui/src/redux/thunks/streamResponse.test.ts
+index aacd29fd4..e696fa649 100644
+--- a/gui/src/redux/thunks/streamResponse.test.ts
++++ b/gui/src/redux/thunks/streamResponse.test.ts
+@@ -77,6 +77,12 @@ export function getRootStateWithClaude(): RootState {
+       ...state.config,
+       config: {
+         ...state.config.config,
++        // These tests exercise the native function-calling path; native mode
++        // is now opt-in because the fork defaults to the text tool protocol.
++        experimental: {
++          ...state.config.config.experimental,
++          onlyUseSystemMessageTools: false,
++        },
+         selectedModelByRole: {
+           ...state.config.config.selectedModelByRole,
+           chat: mockClaudeModel,
+diff --git a/gui/src/redux/thunks/streamThunkWrapper.test.tsx b/gui/src/redux/thunks/streamThunkWrapper.test.tsx
+new file mode 100644
+index 000000000..b98b13d79
+--- /dev/null
++++ b/gui/src/redux/thunks/streamThunkWrapper.test.tsx
+@@ -0,0 +1,69 @@
++import { describe, expect, it, vi } from "vitest";
++
++import { createMockStore, getEmptyRootState } from "../../util/test/mockStore";
++import { streamThunkWrapper } from "./streamThunkWrapper";
++
++function stateWithModel() {
++  const state = getEmptyRootState();
++  state.config.config.selectedModelByRole.chat = {
++    title: "Test model",
++    model: "test-model",
++    provider: "openai",
++    underlyingProviderName: "openai",
++  } as any;
++  return state;
++}
++
++describe("streamThunkWrapper session persistence", () => {
++  it("saves the session after a successful turn", async () => {
++    const initialState = stateWithModel();
++    initialState.session.history = [
++      {
++        message: { id: "1", role: "assistant", content: "Answer" },
++        contextItems: [],
++      } as any,
++    ];
++    initialState.session.title = "Saved session";
++    const store = createMockStore(initialState);
++    const requestSpy = vi.spyOn(store.mockIdeMessenger, "request");
++
++    await store.dispatch(
++      streamThunkWrapper(async () => undefined) as any,
++    );
++
++    expect(requestSpy).toHaveBeenCalledWith(
++      "history/save",
++      expect.objectContaining({
++        sessionId: initialState.session.id,
++        title: "Saved session",
++      }),
++    );
++  });
++
++  it("saves the session when the turn fails with a terminal error", async () => {
++    const initialState = stateWithModel();
++    initialState.session.history = [
++      {
++        message: { id: "1", role: "assistant", content: "Partial answer" },
++        contextItems: [],
++      } as any,
++    ];
++    initialState.session.title = "Failed session";
++    const store = createMockStore(initialState);
++    const postSpy = vi.spyOn(store.mockIdeMessenger, "post");
++
++    await store.dispatch(
++      streamThunkWrapper(async () => {
++        throw new Error("boom");
++      }) as any,
++    );
++
++    expect(postSpy).toHaveBeenCalledWith(
++      "history/save",
++      expect.objectContaining({
++        sessionId: initialState.session.id,
++        title: "Failed session",
++      }),
++    );
++  });
++});
+diff --git a/gui/src/redux/thunks/streamThunkWrapper.tsx b/gui/src/redux/thunks/streamThunkWrapper.tsx
+index 0e4a66b83..8863cc12e 100644
+--- a/gui/src/redux/thunks/streamThunkWrapper.tsx
++++ b/gui/src/redux/thunks/streamThunkWrapper.tsx
+@@ -25,30 +25,54 @@ const OVERLOADED_DELAY_MS = 2000;
+  */
+ import { selectSelectedChatModel } from "../slices/configSlice";
+ import { setDialogMessage, setShowDialog } from "../slices/uiSlice";
+-import { ThunkApiType } from "../store";
++import {
++  AppThunkDispatch,
++  RootState,
++  ThunkApiType,
++} from "../store";
+ import { cancelStream } from "./cancelStream";
+ import { saveCurrentSession } from "./session";
+ 
++/**
++ * Persist the current conversation regardless of how the turn ended
++ * (success, protocol stall, aborted, or terminal stream error). Saving must
++ * never turn a completed answer into an error dialog: failures are logged.
++ */
++async function persistSessionAfterTurn(
++  dispatch: AppThunkDispatch,
++  getState: () => RootState,
++): Promise<void> {
++  const state = getState();
++  if (
++    state.session.isInEdit ||
++    state.session.history.length === 0
++  ) {
++    return;
++  }
++  try {
++    await dispatch(
++      saveCurrentSession({
++        openNewSession: false,
++        generateTitle: true,
++      }),
++    );
++  } catch (error) {
++    console.error("Failed to save chat session history", error);
++  }
++}
++
+ export const streamThunkWrapper = createAsyncThunk<
+   void,
+   () => Promise<void>,
+   ThunkApiType
+->("chat/streamWrapper", async (runStream, { dispatch, getState }) => {
++>("chat/streamWrapper", async (runStream, { dispatch, extra, getState }) => {
+   for (let attempt = 0; attempt <= OVERLOADED_RETRIES; attempt++) {
+     try {
+       await runStream();
+       if (getState().ui.retryingMessage) {
+         dispatch(setRetryingMessage(undefined));
+       }
+-      const state = getState();
+-      if (!state.session.isInEdit) {
+-        await dispatch(
+-          saveCurrentSession({
+-            openNewSession: false,
+-            generateTitle: true,
+-          }),
+-        );
+-      }
++      await persistSessionAfterTurn(dispatch, getState);
+       return;
+     } catch (e) {
+       // Get the selected model from the state for error analysis
+@@ -93,6 +117,24 @@ export const streamThunkWrapper = createAsyncThunk<
+           : e;
+         dispatch(setDialogMessage(<StreamErrorDialog error={dialogError} />));
+         dispatch(setShowDialog(true));
++        // A failed or interrupted turn must still be recoverable from the
++        // History view: persist whatever history was produced so far without
++        // dispatching extra Redux actions during error handling.
++        const failedState = getState();
++        if (
++          !failedState.session.isInEdit &&
++          failedState.session.history.length > 0
++        ) {
++          const selectedChatModel = selectSelectedChatModel(failedState);
++          extra.ideMessenger.post("history/save", {
++            sessionId: failedState.session.id,
++            title: failedState.session.title,
++            workspaceDirectory: window.workspacePaths?.[0] || "",
++            history: failedState.session.history as any,
++            mode: failedState.session.mode,
++            chatModelTitle: selectedChatModel?.title ?? null,
++          });
++        }
+ 
+         return;
+       }
+diff --git a/gui/src/redux/util/toolDeclarationMode.test.ts b/gui/src/redux/util/toolDeclarationMode.test.ts
+index 9d390f533..ba6f24c30 100644
+--- a/gui/src/redux/util/toolDeclarationMode.test.ts
++++ b/gui/src/redux/util/toolDeclarationMode.test.ts
+@@ -49,11 +49,14 @@ describe("getToolDeclarationMode", () => {
+     ).toBe("text");
+   });
+ 
+-  it("keeps native mode for the public OpenAI endpoint", () => {
++  it("defaults every model to text mode, including the public OpenAI endpoint", () => {
+     expect(
+       getToolDeclarationMode(
+         makeState({ ...nativeModel, apiBase: "https://api.openai.com/v1" }),
+       ),
+-    ).toBe("native");
++    ).toBe("text");
++    expect(
++      getToolDeclarationMode(makeState(nativeModel)),
++    ).toBe("text");
+   });
+ });
+diff --git a/gui/src/redux/util/toolDeclarationMode.ts b/gui/src/redux/util/toolDeclarationMode.ts
+index d31adb54b..c95693b08 100644
+--- a/gui/src/redux/util/toolDeclarationMode.ts
++++ b/gui/src/redux/util/toolDeclarationMode.ts
+@@ -1,5 +1,3 @@
+-import { modelSupportsNativeTools } from "core/llm/toolSupport";
+-
+ import { selectSelectedChatModel } from "../slices/configSlice";
+ import type { RootState } from "../store";
+ 
+@@ -8,11 +6,10 @@ export type ToolDeclarationMode = "native" | "text";
+ /**
+  * Single source of truth for native vs text tool declarations.
+  *
+- * Custom OpenAI-compatible endpoints and local Ollama servers default to the
+- * text protocol because native function calling is unreliable there. The
+- * explicit experimental setting still wins. Keeping this decision in one
+- * helper ensures the prompt, the request and the error reminders all use the
+- * same syntax.
++ * This deployment always works with the text tool protocol: native function
++ * calling is unavailable on corporate LLMs/proxies. Text mode is therefore the
++ * default for every model; native mode is opt-in only through the explicit
++ * experimental setting `onlyUseSystemMessageTools: false`.
+  */
+ export function getToolDeclarationMode(state: RootState): ToolDeclarationMode {
+   const model = selectSelectedChatModel(state);
+@@ -21,22 +18,9 @@ export function getToolDeclarationMode(state: RootState): ToolDeclarationMode {
+   }
+ 
+   const forced = state.config.config.experimental?.onlyUseSystemMessageTools;
+-  if (forced === true) {
+-    return "text";
+-  }
+   if (forced === false) {
+     return "native";
+   }
+ 
+-  const isCustomOpenAICompatible =
+-    model.provider === "openai" &&
+-    (!!model.onPremProxyUrl ||
+-      (!!model.apiBase && !model.apiBase.includes("api.openai.com")));
+-  const isLocalProvider = model.provider === "ollama";
+-
+-  return isCustomOpenAICompatible || isLocalProvider
+-    ? "text"
+-    : modelSupportsNativeTools(model)
+-      ? "native"
+-      : "text";
++  return "text";
+ }
+-- 
+2.53.0
+
