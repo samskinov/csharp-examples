@@ -185,13 +185,16 @@ Avec le VS Code GUI patché, `gui` doit être construit avant
 VSIX doivent être reconstruits car ils embarquent `core` et `gui`.
 
 ⚠️ **Cas du patch correctif 02 (`02-continue-thinking-markdown-fixes.patch`)** :
-seul `gui/package.json` et `gui/package-lock.json` changent (retrait de
-`react-remark`, remplacé par `react-markdown` 10 déjà installé). Sur un dépôt
-déjà à l’état parité/deps, il suffit de :
+seul `gui/package.json` et `gui/package-lock.json` changent (simple retrait de
+`react-remark`, remplacé par `react-markdown` 10 déjà installé par le patch
+précédent — aucune nouvelle dépendance). Sur un dépôt déjà à l’état parité/deps
+avec `node_modules` à jour, **`npm ci` n’est pas nécessaire** : un simple
+`npm run build` dans `gui` suffit (l’ancien dossier `node_modules/react-remark`
+restant est inoffensif ; faire `npm ci` uniquement pour une arborescence
+strictement conforme au lockfile). Puis recompiler l’extension VS Code :
 
 ```cmd
 cd gui
-npm ci --ignore-scripts --no-audit --no-fund
 npm run build
 cd ..\extensions\vscode
 set SKIP_INSTALLS=true
