@@ -1,19 +1,19 @@
 # Audit post-patch Continue — défauts restants et corrections requises
 
-> **Mise à jour patch 02 parité/deps (2026-12-28)** — Distribution en **2 patchs** :
-> `01-continue-improvements.patch` (inchangé, arbre `483fd8acc` = HEAD `de1fd9fc7`)
-> et `02-continue-parity-deps.patch` (incrémental combiné, arbre `178f359d`). Ce
-> 02 inclut les correctifs d’audit précédents + la parité Cline/opencode
-> (CompletionCard, citations, aperçus images, mentions commit/problems/terminal,
-> erreurs typées avec Retry, recherche groupée, working-dir + compaction dans le
-> header, find-in-session Ctrl+F, navigation messages Alt+Up/Down, scroll
-> configurable, thèmes CLI `/theme`, `string-width`/`strip-ansi`, `remark-gfm`)
-> et les mises à jour de deps pure JS (dompurify 3.5.2, react-markdown 10,
-> react-redux 9, minisearch 7.3, mermaid 13, diff 10) sans binaire natif ni script
-> d’installation. Validation Node 24.15 : CLI 1801 / 27 ignorés, GUI 417, VS Code
-> 99, core vitest 1719 + 3 échecs préexistants, Jest ciblés 49, builds/tsc OK,
-> `git am` 01+02 vérifié sur `5522c6f44` (`483fd8acc` puis `178f359d`). Les
-> sections historiques ci-dessous gardent la trace des audits précédents.
+> **Mise à jour patch 02 correctif (2026-12-28)** — Distribution en **2 patchs** :
+> `01-continue-improvements.patch` (consolidé : anciens 01→13 + audit fixes +
+> parité Cline/opencode + deps pure JS, arbre `178f359d`) et
+> `02-continue-thinking-markdown-fixes.patch` (incrémental, arbre `15e94ca0`).
+> Ce correctif restaure le rendu Markdown (migration `StyledMarkdownPreview` de
+> `react-remark` vers `react-markdown` 10, compatible `remark-gfm` 4), retire
+> les masques dégradés du thinking et corrige le thinking bloqué / animation
+> persistante (abonnement au `isStreaming` du store dans `ThinkingBlockPeek`,
+> clôture des `reasoning.active` dans `setInactive`, fermeture manuelle possible
+> pendant le stream). Validation Node 24.15 : CLI 1801 / 27 ignorés, GUI 419,
+> VS Code 99, core vitest 1719 + 3 échecs préexistants, Jest ciblés 49,
+> builds/tsc OK, `git am` 01+02 vérifié sur `5522c6f44` (`178f359d` puis
+> `15e94ca0`). Les sections historiques ci-dessous gardent la trace des audits
+> précédents.
 
 Audit du 2026-12-23 sur le checkout `continue/` (HEAD `c6449048e`, empilement
 01→10 appliqué, arbre de travail propre). Audit en lecture seule : aucun code

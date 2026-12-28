@@ -10,14 +10,14 @@ du CLI (pensés pour les postes derrière un proxy d’entreprise).
 
 | Ordre | Fichier | Contenu |
 |---|---|---|
-| 1 | `01-continue-improvements.patch` | **Patch consolidé unique (anciens 01→13 + ancien protocole strict/Cline)** : résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, fallback build core, hôte VS Code async/workers, cache/async `GlobalContext`/`.continueignore`, clamp des popovers, affichage CLI façon opencode (cartes bordées, thinking `+ Thought`, tools, scrollbar, navigation), protocole texte strict avec `attempt_completion`, reprise `continue`, anti-boucle, prompts CLI/GUI alignés et affichage GUI Cline-like (virtualisation, mémoïsation, sticky user, disclosure persistante, markdown figé, scrollbar overlay, worker JSON sessions) |
-| 2 | `02-continue-parity-deps.patch` | **Patch incrémental** à appliquer après le patch 01 : inclut les correctifs d’audit (historique fiable, mode texte par défaut, prompts JSON canonique, repo map sans index, diff EditFile, header tâche, CLI tail-first/grouping, télémétrie opt-in) **et** la parité Cline/opencode complémentaire (carte Completed, citations, aperçus images, mentions @ commit/problèmes/terminal, lignes d’erreur typées avec Retry, résultats de recherche groupés, badge working-dir + compaction dans le header, find-in-session fuzzy Ctrl+F, navigation messages Alt+Up/Down, vitesse/accélération scroll configurable, thèmes CLI `/theme`, largeur/ANSI fiables via `string-width`/`strip-ansi`, GFM markdown via `remark-gfm`) **et** les mises à jour de dépendances pure JS (dompurify 3.5.2, react-markdown 10, react-redux 9, minisearch 7.3, mermaid 13, diff 10) sans binaire natif ni script d’installation |
+| 1 | `01-continue-improvements.patch` | **Patch consolidé unique (anciens 01→13 + audit fixes + parité Cline/opencode + deps pure JS)** : résilience stream/thinking/429, récupération agent, modes et tools texte, fallback SQLite WASM/recherche intégrée, activation VS Code/`system-ca`, performances/loops/GUI, plein écran TUI, maturité runtime/backpressure, correctifs audit, hôte VS Code async/workers, cache/async `GlobalContext`/`.continueignore`, affichage CLI façon opencode (cartes bordées, thinking `+ Thought`, tools, scrollbar, navigation), protocole texte strict avec `attempt_completion`, historique fiable, repo map sans index, diff `EditFile`, header tâche, CLI tail-first/grouping, et parité GUI/CLI (carte Completed, citations, aperçus images, mentions commit/problèmes/terminal, erreurs typées, recherche groupée, find-in-session, thèmes CLI, GFM, deps pure JS mises à jour) |
+| 2 | `02-continue-thinking-markdown-fixes.patch` | **Patch incrémental correctif** à appliquer après le patch 01 : restaure le rendu Markdown de `StyledMarkdownPreview` en migrant de `react-remark` (incompatible `remark-gfm`) vers `react-markdown` 10 (résultat final et thinking à nouveau visibles, GFM fonctionnel), retire les masques dégradés qui cachaient le contenu du thinking, et corrige le thinking bloqué (fermeture possible pendant le stream, animation arrêtée dès que la réponse est terminée via abonnement au store + clôture des `reasoning.active` dans `setInactive`) |
 
 ⚠️ L’ancien empilement 01→13 a été fusionné dans le seul
 `01-continue-improvements.patch` ; les fichiers 02→12 et 13 ne sont plus distribués.
 Pour une **installation neuve** : appliquer 01 puis 02. Pour un dépôt qui a
-**déjà l’ancien état 01+02 appliqué** (arbre `483fd8acc`, HEAD `de1fd9fc7`) :
-appliquer seulement le nouveau 02.
+**déjà l’état parité/deps appliqué** (arbre `178f359d`, HEAD `45c99b0a4`) :
+appliquer seulement le nouveau 02 correctif.
 
 ⚠️ **Base exacte obligatoire** : les patchs sont générés sur l'état final de
 `main` (commit `5522c6f` — « docs: remove Sign in link… »). **Ne pas utiliser le
@@ -75,7 +75,7 @@ git checkout main
 :: télécharger les 2 patchs depuis ce repo (navigateur OK) :
 ::   raw.githubusercontent.com/samskinov/csharp-examples/main/<fichier>.patch
 git am 01-continue-improvements.patch
-git am 02-continue-parity-deps.patch
+git am 02-continue-thinking-markdown-fixes.patch
 :: (secours si git am échoue : git apply -3 <fichier>)
 ```
 
@@ -84,7 +84,7 @@ Si l’ancien état 01→13+protocole strict est déjà appliqué sur le dépôt
 uniquement :
 
 ```cmd
-git am 02-continue-parity-deps.patch
+git am 02-continue-thinking-markdown-fixes.patch
 ```
 
 Si un état plus ancien est appliqué (arbre `22e25ab` / `712906ab2` ou
@@ -94,7 +94,7 @@ le nouveau patch 02 :
 ```cmd
 git reset --hard 5522c6f44
 git am 01-continue-improvements.patch
-git am 02-continue-parity-deps.patch
+git am 02-continue-thinking-markdown-fixes.patch
 ```
 
 Si un `git am` a été interrompu auparavant, purger l'état résiduel :
@@ -176,13 +176,28 @@ npm run package -- --target win32-x64
 Avec le VS Code GUI patché, `gui` doit être construit avant
 `extensions\vscode`, sinon le VSIX peut embarquer une ancienne version du GUI.
 
-⚠️ **Cas du patch 02 (`02-continue-parity-deps.patch`)** : il modifie
+⚠️ **Cas du patch parité/deps (désormais intégré dans `01`)** : il modifie
 `package.json`/`package-lock.json` de `core`, `gui` et `extensions/cli` (pas
 `extensions/vscode`). Il faut donc refaire `npm ci` dans ces **3 paquets**
 (`core` avec `--include=dev`, puis `gui`, puis `extensions/cli`) et reconstruire
 `core` → `gui` → `cli` → `extensions/vscode` (prepackage/package). Le
 `node_modules` de `extensions/vscode` peut être conservé, mais son bundle et le
 VSIX doivent être reconstruits car ils embarquent `core` et `gui`.
+
+⚠️ **Cas du patch correctif 02 (`02-continue-thinking-markdown-fixes.patch`)** :
+seul `gui/package.json` et `gui/package-lock.json` changent (retrait de
+`react-remark`, remplacé par `react-markdown` 10 déjà installé). Sur un dépôt
+déjà à l’état parité/deps, il suffit de :
+
+```cmd
+cd gui
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+cd ..\extensions\vscode
+set SKIP_INSTALLS=true
+npm run prepackage -- --target win32-x64
+npm run package -- --target win32-x64
+```
 
 Relancer `npm ci` uniquement dans ces cas:
 
@@ -480,22 +495,23 @@ models:
 - Télémétrie : **strictement opt-in** (`CONTINUE_CLI_ENABLE_TELEMETRY=1` +
   endpoint OTel) — rien ne part par défaut.
 
-## Validation finale patch 02 (parité Cline/opencode + audit fixes + deps pure JS)
+## Validation finale patch 02 (correctifs thinking + rendu Markdown)
 
 Validation Node **24.15.0** (`/tmp/opencode/node24.15/bin` en PATH local uniquement, Node système inchangé) sur `continue/` après les changements :
 
 - `git am` vérifié sur base propre `5522c6f44` : `01-continue-improvements.patch`
-  (inchangé, 1 commit consolidé, arbre `483fd8acc626d5a4a88bc2708204657fb03fe59e`)
-  puis `02-continue-parity-deps.patch` (nouveau patch combiné audit-fixes +
-  parité + deps, arbre final `178f359dd6b7b21080479bb6f3e112c4a42ce99d`) ;
+  (consolidé : anciens 01→13 + audit fixes + parité/deps, arbre
+  `178f359dd6b7b21080479bb6f3e112c4a42ce99d`) puis
+  `02-continue-thinking-markdown-fixes.patch` (arbre final
+  `15e94ca06b21f5b2c679e3faa96e10ddae7d1cfd`) ;
 - `tsc --noEmit` core, CLI, GUI et VS Code : OK ;
 - tests CLI complets : **1801 passés**, 27 ignorés (179 fichiers) ;
-- tests GUI complets : **417 passés** (46 fichiers) ;
+- tests GUI complets : **419 passés** (46 fichiers) ;
 - tests VS Code complets : **99 passés** (9 fichiers) ;
 - tests core `vitest` complets : **1719 passés**, 16 ignorés, 1 todo + les **3 échecs préexistants** connus (`doLoadConfig` ×2, timeout terminal streaming) ;
 - tests core Jest ciblés `GlobalContext` + `openaiTypeConverters` : **49 passés** ;
-- builds core, GUI (`vite build`), CLI (`esbuild`, bundle **9.38 MB**), extension VS Code (`esbuild`) : OK ;
-- dépendances : uniquement du pure JS, `scripts.install`/`postinstall` absents, aucun binaire natif ajouté (gui/core/cli package.json + locks synchronisés).
+- builds core, GUI (`vite build`), CLI (`esbuild`, bundle 9.38 MB), extension VS Code (`esbuild`) : OK ;
+- dépendances : retrait de `react-remark` (incompatible `remark-gfm`), `StyledMarkdownPreview` migré sur `react-markdown` 10 ; aucun paquet natif ni script d’installation.
 
 ## 6. Node 24
 

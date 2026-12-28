@@ -1,0 +1,1300 @@
+From 122e318351c40a147fbde3fcd0161facb3eb81fe Mon Sep 17 00:00:00 2001
+From: Sam <sam@example.com>
+Date: Mon, 28 Dec 2026 15:07:09 +0100
+Subject: [PATCH] fix(gui): restore markdown rendering, collapsible thinking
+ and visible completion result
+
+---
+ gui/package-lock.json                         | 512 +-----------------
+ gui/package.json                              |   1 -
+ .../StepContainer/StepContainer.tsx           |   2 +-
+ .../StyledMarkdownPreview/index.tsx           | 309 +++++------
+ .../belowMainInput/ThinkingBlockPeek.tsx      |  98 ++--
+ gui/src/components/ui-parity.test.tsx         |  88 ++-
+ gui/src/pages/gui/Chat.tsx                    |   2 +-
+ gui/src/redux/slices/sessionSlice.ts          |  11 +
+ 8 files changed, 301 insertions(+), 722 deletions(-)
+
+diff --git a/gui/package-lock.json b/gui/package-lock.json
+index 8751d773f..acbf9c91b 100644
+--- a/gui/package-lock.json
++++ b/gui/package-lock.json
+@@ -52,7 +52,6 @@
+         "react-intersection-observer": "^9.13.1",
+         "react-markdown": "^10.1.0",
+         "react-redux": "^9.3.3",
+-        "react-remark": "^2.1.0",
+         "react-router-dom": "^6.30.3",
+         "react-switch": "^7.0.0",
+         "react-syntax-highlighter": "^16.1.1",
+@@ -138,7 +137,7 @@
+         "cheerio": "^1.0.0-rc.12",
+         "commander": "^12.0.0",
+         "comment-json": "^4.2.3",
+-        "diff": "^8.0.3",
++        "diff": "^10.0.1",
+         "dotenv": "^16.4.5",
+         "fastest-levenshtein": "^1.0.16",
+         "filtrex": "^3.1.0",
+@@ -1541,34 +1540,6 @@
+         "@jridgewell/sourcemap-codec": "^1.4.14"
+       }
+     },
+-    "node_modules/@mapbox/hast-util-table-cell-style": {
+-      "version": "0.2.1",
+-      "license": "BSD-2-Clause",
+-      "dependencies": {
+-        "unist-util-visit": "^1.4.1"
+-      },
+-      "engines": {
+-        "node": ">=12"
+-      }
+-    },
+-    "node_modules/@mapbox/hast-util-table-cell-style/node_modules/unist-util-is": {
+-      "version": "3.0.0",
+-      "license": "MIT"
+-    },
+-    "node_modules/@mapbox/hast-util-table-cell-style/node_modules/unist-util-visit": {
+-      "version": "1.4.1",
+-      "license": "MIT",
+-      "dependencies": {
+-        "unist-util-visit-parents": "^2.0.0"
+-      }
+-    },
+-    "node_modules/@mapbox/hast-util-table-cell-style/node_modules/unist-util-visit-parents": {
+-      "version": "2.1.2",
+-      "license": "MIT",
+-      "dependencies": {
+-        "unist-util-is": "^3.0.0"
+-      }
+-    },
+     "node_modules/@mermaid-js/core": {
+       "version": "13.0.0",
+       "resolved": "https://registry.npmjs.org/@mermaid-js/core/-/core-13.0.0.tgz",
+@@ -7538,70 +7509,6 @@
+         "node": ">= 0.4"
+       }
+     },
+-    "node_modules/hast-to-hyperscript": {
+-      "version": "9.0.1",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.3",
+-        "comma-separated-tokens": "^1.0.0",
+-        "property-information": "^5.3.0",
+-        "space-separated-tokens": "^1.0.0",
+-        "style-to-object": "^0.3.0",
+-        "unist-util-is": "^4.0.0",
+-        "web-namespaces": "^1.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/hast-to-hyperscript/node_modules/@types/unist": {
+-      "version": "2.0.11",
+-      "license": "MIT"
+-    },
+-    "node_modules/hast-to-hyperscript/node_modules/comma-separated-tokens": {
+-      "version": "1.0.8",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/hast-to-hyperscript/node_modules/property-information": {
+-      "version": "5.6.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "xtend": "^4.0.0"
+-      },
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/hast-to-hyperscript/node_modules/space-separated-tokens": {
+-      "version": "1.1.5",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/hast-to-hyperscript/node_modules/unist-util-is": {
+-      "version": "4.1.0",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/hast-to-hyperscript/node_modules/web-namespaces": {
+-      "version": "1.1.4",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+     "node_modules/hast-util-from-dom": {
+       "version": "5.0.1",
+       "license": "ISC",
+@@ -8099,10 +8006,6 @@
+       "version": "2.0.4",
+       "license": "ISC"
+     },
+-    "node_modules/inline-style-parser": {
+-      "version": "0.1.1",
+-      "license": "MIT"
+-    },
+     "node_modules/inspect-with-kind": {
+       "version": "1.0.5",
+       "dev": true,
+@@ -8234,27 +8137,6 @@
+         "url": "https://github.com/sponsors/ljharb"
+       }
+     },
+-    "node_modules/is-buffer": {
+-      "version": "2.0.5",
+-      "funding": [
+-        {
+-          "type": "github",
+-          "url": "https://github.com/sponsors/feross"
+-        },
+-        {
+-          "type": "patreon",
+-          "url": "https://www.patreon.com/feross"
+-        },
+-        {
+-          "type": "consulting",
+-          "url": "https://feross.org/support"
+-        }
+-      ],
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=4"
+-      }
+-    },
+     "node_modules/is-callable": {
+       "version": "1.2.7",
+       "dev": true,
+@@ -9037,54 +8919,6 @@
+         "node": ">= 0.4"
+       }
+     },
+-    "node_modules/mdast-util-definitions": {
+-      "version": "4.0.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "unist-util-visit": "^2.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/mdast-util-definitions/node_modules/@types/unist": {
+-      "version": "2.0.11",
+-      "license": "MIT"
+-    },
+-    "node_modules/mdast-util-definitions/node_modules/unist-util-is": {
+-      "version": "4.1.0",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/mdast-util-definitions/node_modules/unist-util-visit": {
+-      "version": "2.0.3",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.0",
+-        "unist-util-is": "^4.0.0",
+-        "unist-util-visit-parents": "^3.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/mdast-util-definitions/node_modules/unist-util-visit-parents": {
+-      "version": "3.1.1",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.0",
+-        "unist-util-is": "^4.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+     "node_modules/mdast-util-find-and-replace": {
+       "version": "3.0.5",
+       "resolved": "https://registry.npmjs.org/mdast-util-find-and-replace/-/mdast-util-find-and-replace-3.0.5.tgz",
+@@ -11220,315 +11054,6 @@
+         }
+       }
+     },
+-    "node_modules/react-remark": {
+-      "version": "2.1.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "rehype-react": "^6.0.0",
+-        "remark-parse": "^9.0.0",
+-        "remark-rehype": "^8.0.0",
+-        "unified": "^9.0.0"
+-      },
+-      "engines": {
+-        "node": ">=10"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      },
+-      "peerDependencies": {
+-        "react": ">=16.8"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/@types/mdast": {
+-      "version": "3.0.15",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/@types/unist": {
+-      "version": "2.0.11",
+-      "license": "MIT"
+-    },
+-    "node_modules/react-remark/node_modules/bail": {
+-      "version": "1.0.5",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/character-entities": {
+-      "version": "1.2.4",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/character-entities-legacy": {
+-      "version": "1.1.4",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/character-reference-invalid": {
+-      "version": "1.1.4",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/is-alphabetical": {
+-      "version": "1.0.4",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/is-alphanumerical": {
+-      "version": "1.0.4",
+-      "license": "MIT",
+-      "dependencies": {
+-        "is-alphabetical": "^1.0.0",
+-        "is-decimal": "^1.0.0"
+-      },
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/is-decimal": {
+-      "version": "1.0.4",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/is-hexadecimal": {
+-      "version": "1.0.4",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/is-plain-obj": {
+-      "version": "2.1.0",
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=8"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/mdast-util-from-markdown": {
+-      "version": "0.8.5",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/mdast": "^3.0.0",
+-        "mdast-util-to-string": "^2.0.0",
+-        "micromark": "~2.11.0",
+-        "parse-entities": "^2.0.0",
+-        "unist-util-stringify-position": "^2.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/mdast-util-to-hast": {
+-      "version": "10.2.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/mdast": "^3.0.0",
+-        "@types/unist": "^2.0.0",
+-        "mdast-util-definitions": "^4.0.0",
+-        "mdurl": "^1.0.0",
+-        "unist-builder": "^2.0.0",
+-        "unist-util-generated": "^1.0.0",
+-        "unist-util-position": "^3.0.0",
+-        "unist-util-visit": "^2.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/mdast-util-to-string": {
+-      "version": "2.0.0",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/mdurl": {
+-      "version": "1.0.1",
+-      "license": "MIT"
+-    },
+-    "node_modules/react-remark/node_modules/micromark": {
+-      "version": "2.11.4",
+-      "funding": [
+-        {
+-          "type": "GitHub Sponsors",
+-          "url": "https://github.com/sponsors/unifiedjs"
+-        },
+-        {
+-          "type": "OpenCollective",
+-          "url": "https://opencollective.com/unified"
+-        }
+-      ],
+-      "license": "MIT",
+-      "dependencies": {
+-        "debug": "^4.0.0",
+-        "parse-entities": "^2.0.0"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/parse-entities": {
+-      "version": "2.0.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "character-entities": "^1.0.0",
+-        "character-entities-legacy": "^1.0.0",
+-        "character-reference-invalid": "^1.0.0",
+-        "is-alphanumerical": "^1.0.0",
+-        "is-decimal": "^1.0.0",
+-        "is-hexadecimal": "^1.0.0"
+-      },
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/remark-parse": {
+-      "version": "9.0.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "mdast-util-from-markdown": "^0.8.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/remark-rehype": {
+-      "version": "8.1.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "mdast-util-to-hast": "^10.2.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/trough": {
+-      "version": "1.0.5",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "github",
+-        "url": "https://github.com/sponsors/wooorm"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/unified": {
+-      "version": "9.2.2",
+-      "license": "MIT",
+-      "dependencies": {
+-        "bail": "^1.0.0",
+-        "extend": "^3.0.0",
+-        "is-buffer": "^2.0.0",
+-        "is-plain-obj": "^2.0.0",
+-        "trough": "^1.0.0",
+-        "vfile": "^4.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/unist-util-is": {
+-      "version": "4.1.0",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/unist-util-position": {
+-      "version": "3.1.0",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/unist-util-stringify-position": {
+-      "version": "2.0.3",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.2"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/unist-util-visit": {
+-      "version": "2.0.3",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.0",
+-        "unist-util-is": "^4.0.0",
+-        "unist-util-visit-parents": "^3.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/unist-util-visit-parents": {
+-      "version": "3.1.1",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.0",
+-        "unist-util-is": "^4.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/vfile": {
+-      "version": "4.2.1",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.0",
+-        "is-buffer": "^2.0.0",
+-        "unist-util-stringify-position": "^2.0.0",
+-        "vfile-message": "^2.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+-    "node_modules/react-remark/node_modules/vfile-message": {
+-      "version": "2.0.4",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@types/unist": "^2.0.0",
+-        "unist-util-stringify-position": "^2.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+     "node_modules/react-router": {
+       "version": "6.30.3",
+       "license": "MIT",
+@@ -11759,18 +11284,6 @@
+         "url": "https://opencollective.com/unified"
+       }
+     },
+-    "node_modules/rehype-react": {
+-      "version": "6.2.1",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@mapbox/hast-util-table-cell-style": "^0.2.0",
+-        "hast-to-hyperscript": "^9.0.0"
+-      },
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+     "node_modules/rehype-wrap-all": {
+       "version": "1.1.0",
+       "license": "MIT",
+@@ -12937,13 +12450,6 @@
+         "inline-style-parser": "0.2.4"
+       }
+     },
+-    "node_modules/style-to-object": {
+-      "version": "0.3.0",
+-      "license": "MIT",
+-      "dependencies": {
+-        "inline-style-parser": "0.1.1"
+-      }
+-    },
+     "node_modules/styled-components": {
+       "version": "5.3.11",
+       "license": "MIT",
+@@ -13756,14 +13262,6 @@
+         "url": "https://github.com/sponsors/sindresorhus"
+       }
+     },
+-    "node_modules/unist-builder": {
+-      "version": "2.0.3",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+     "node_modules/unist-util-find-after": {
+       "version": "5.0.0",
+       "license": "MIT",
+@@ -13776,14 +13274,6 @@
+         "url": "https://opencollective.com/unified"
+       }
+     },
+-    "node_modules/unist-util-generated": {
+-      "version": "1.1.6",
+-      "license": "MIT",
+-      "funding": {
+-        "type": "opencollective",
+-        "url": "https://opencollective.com/unified"
+-      }
+-    },
+     "node_modules/unist-util-is": {
+       "version": "6.0.0",
+       "license": "MIT",
+diff --git a/gui/package.json b/gui/package.json
+index ca3a54a86..ffd312f91 100644
+--- a/gui/package.json
++++ b/gui/package.json
+@@ -61,7 +61,6 @@
+     "react-intersection-observer": "^9.13.1",
+     "react-markdown": "^10.1.0",
+     "react-redux": "^9.3.3",
+-    "react-remark": "^2.1.0",
+     "react-router-dom": "^6.30.3",
+     "react-switch": "^7.0.0",
+     "react-syntax-highlighter": "^16.1.1",
+diff --git a/gui/src/components/StepContainer/StepContainer.tsx b/gui/src/components/StepContainer/StepContainer.tsx
+index 05d4572ad..65b58a613 100644
+--- a/gui/src/components/StepContainer/StepContainer.tsx
++++ b/gui/src/components/StepContainer/StepContainer.tsx
+@@ -100,7 +100,7 @@ function StepContainer(props: StepContainerProps) {
+                 content={props.item.reasoning.text}
+                 index={props.index}
+                 prevItem={props.index > 0 ? props.item : null}
+-                inProgress={!props.item.reasoning?.endAt}
++                inProgress={Boolean(props.item.reasoning?.active)}
+               />
+             )}
+ 
+diff --git a/gui/src/components/StyledMarkdownPreview/index.tsx b/gui/src/components/StyledMarkdownPreview/index.tsx
+index 132fb1158..7a3785cec 100644
+--- a/gui/src/components/StyledMarkdownPreview/index.tsx
++++ b/gui/src/components/StyledMarkdownPreview/index.tsx
+@@ -1,6 +1,6 @@
+ import { ctxItemToRifWithContents } from "core/commands/util";
+-import { memo, useEffect, useMemo, useRef } from "react";
+-import { useRemark } from "react-remark";
++import { memo, useMemo, useRef } from "react";
++import ReactMarkdown from "react-markdown";
+ import rehypeKatex from "rehype-katex";
+ import remarkGfm from "remark-gfm";
+ import remarkMath from "remark-math";
+@@ -276,163 +276,115 @@ const StyledMarkdownPreview = memo(function StyledMarkdownPreview(
+ 
+   const codeblockStreamIds = useRef<string[]>([]);
+ 
+-  const [reactContent, setMarkdownSource] = useRemark({
+-    remarkPlugins: [
+-      remarkGfm,
+-      remarkTables,
+-      [
+-        remarkMath,
+-        {
+-          singleDollarTextMath: false,
+-        },
+-      ],
+-      () => (tree: any) => {
+-        const lastNode = tree.children[tree.children.length - 1];
+-        const lastCodeNode = lastNode.type === "code" ? lastNode : null;
+-
+-        visit(tree, "code", (node: any) => {
+-          if (!node.lang) {
+-            node.lang = "";
+-          } else if (node.lang.includes(".")) {
+-            node.lang = node.lang.split(".").slice(-1)[0];
+-          }
+-
+-          node.data = node.data || {};
+-          node.data.hProperties = node.data.hProperties || {};
++  const processedSource = useMemo(
++    () =>
++      props.isStreaming
++        ? ""
++        : fixDoubleDollarNewLineLatex(patchNestedMarkdown(props.source ?? "")),
++    [props.source, props.isStreaming, allSymbols],
++  );
+ 
+-          node.data.hProperties["data-islastcodeblock"] = lastCodeNode === node;
+-          node.data.hProperties["data-codeblockcontent"] = node.value;
++  const markdownComponents = {
++    a: ({ node: _node, ...aProps }: any) => {
++      return (
++        <ToolTip place="top" className="m-0 p-0" content={aProps.href}>
++          <a href={aProps.href} target="_blank" className="hover:underline">
++            {aProps.children}
++          </a>
++        </ToolTip>
++      );
++    },
++    pre: ({ node, ...preProps }: any) => {
++      const codeBlockIndex =
++        preProps["data-codeblockindex"] ??
++        node?.properties?.["data-codeblockindex"];
++
++      const children = preProps.children;
++      const child = Array.isArray(children) ? children[0] : children;
++      const preChildProps = child?.props ?? {};
++      const childNodeProps = preChildProps?.node?.properties ?? {};
++      const { className, range } = {
++        className: preChildProps.className ?? childNodeProps.className,
++        range: preChildProps.range ?? childNodeProps.range,
++      };
+ 
+-          if (node.meta) {
+-            let meta = node.meta.split(" ");
+-            node.data.hProperties["data-relativefilepath"] = meta[0];
+-            node.data.hProperties.range = meta[1];
+-          }
+-        });
+-      },
+-    ],
+-    rehypePlugins: [
+-      rehypeKatex as any,
+-      {},
+-      rehypeHighlightPlugin(),
+-      // Note: An empty obj is the default behavior, but leaving this here for scaffolding to
+-      // add unsupported languages in the future. We will need to install the `lowlight` package
+-      // to use the `common` language set in addition to unsupported languages.
+-      // https://github.com/highlightjs/highlight.js/blob/main/SUPPORTED_LANGUAGES.md
+-      () => {
+-        let codeBlockIndex = 0;
+-        return (tree) => {
+-          visit(tree, { tagName: "pre" }, (node: any) => {
+-            // Add an index (0, 1, 2, etc...) to each code block.
+-            node.properties = { "data-codeblockindex": codeBlockIndex };
+-            codeBlockIndex++;
+-          });
+-        };
+-      },
+-      {},
+-    ],
+-    rehypeReactOptions: {
+-      components: {
+-        a: ({ ...aProps }) => {
+-          return (
+-            <ToolTip place="top" className="m-0 p-0" content={aProps.href}>
+-              <a href={aProps.href} target="_blank" className="hover:underline">
+-                {aProps.children}
+-              </a>
+-            </ToolTip>
+-          );
+-        },
+-        pre: ({ ...preProps }) => {
+-          const codeBlockIndex = preProps["data-codeblockindex"];
+-
+-          const preChildProps = preProps?.children?.[0]?.props ?? {};
+-          const { className, range } = preChildProps;
+-
+-          const relativeFilePath = preChildProps["data-relativefilepath"];
+-          const codeBlockContent = preChildProps["data-codeblockcontent"];
+-
+-          if (!props.isRenderingInStepContainer) {
+-            return <SyntaxHighlightedPre {...preProps} />;
+-          }
++      const relativeFilePath =
++        preChildProps["data-relativefilepath"] ??
++        childNodeProps["data-relativefilepath"];
++      const codeBlockContent =
++        preChildProps["data-codeblockcontent"] ??
++        childNodeProps["data-codeblockcontent"];
+ 
+-          const language = getLanguageFromClassName(className);
++      if (!props.isRenderingInStepContainer) {
++        return <SyntaxHighlightedPre {...preProps} />;
++      }
+ 
+-          const isLastCodeblock = preChildProps["data-islastcodeblock"];
++      const language = getLanguageFromClassName(className);
++      const isLastCodeblock =
++        preChildProps["data-islastcodeblock"] ??
++        childNodeProps["data-islastcodeblock"];
+ 
+-          if (codeblockStreamIds.current[codeBlockIndex] === undefined) {
+-            codeblockStreamIds.current[codeBlockIndex] = uuidv4();
+-          }
++      if (codeblockStreamIds.current[codeBlockIndex] === undefined) {
++        codeblockStreamIds.current[codeBlockIndex] = uuidv4();
++      }
+ 
+-          return (
+-            <StepContainerPreToolbar
+-              showToolCallStatusIcon={props.showToolCallStatusIcon}
+-              codeBlockContent={codeBlockContent}
+-              itemIndex={itemIndexRef.current}
+-              codeBlockIndex={codeBlockIndex}
+-              language={language}
+-              relativeFilepath={relativeFilePath}
+-              isLastCodeblock={isLastCodeblock}
+-              range={range}
+-              codeBlockStreamId={codeblockStreamIds.current[codeBlockIndex]} // ignored if toolCallId stream state is found
+-              forceToolCallId={props.toolCallId}
+-              expanded={props.expandCodeblocks}
+-              disableManualApply={props.disableManualApply}
+-              collapsible={props.collapsible}
+-            >
+-              <SyntaxHighlightedPre {...preProps} />
+-            </StepContainerPreToolbar>
+-          );
+-        },
+-        code: ({ ...codeProps }) => {
+-          const content = getCodeChildrenContent(codeProps.children);
+-
+-          if (content) {
+-            const { symbols, rifs } = pastFileInfoRef.current;
+-
+-            const matchedSymbolOrFile = matchCodeToSymbolOrFile(
+-              content,
+-              symbols,
+-              rifs,
++      return (
++        <StepContainerPreToolbar
++          showToolCallStatusIcon={props.showToolCallStatusIcon}
++          codeBlockContent={codeBlockContent}
++          itemIndex={itemIndexRef.current}
++          codeBlockIndex={codeBlockIndex}
++          language={language}
++          relativeFilepath={relativeFilePath}
++          isLastCodeblock={isLastCodeblock}
++          range={range}
++          codeBlockStreamId={codeblockStreamIds.current[codeBlockIndex]}
++          forceToolCallId={props.toolCallId}
++          expanded={props.expandCodeblocks}
++          disableManualApply={props.disableManualApply}
++          collapsible={props.collapsible}
++        >
++          <SyntaxHighlightedPre {...preProps} />
++        </StepContainerPreToolbar>
++      );
++    },
++    code: ({ node: _node, ...codeProps }: any) => {
++      const content = getCodeChildrenContent(codeProps.children);
++
++      if (content) {
++        const { symbols, rifs } = pastFileInfoRef.current;
++        const matchedSymbolOrFile = matchCodeToSymbolOrFile(
++          content,
++          symbols,
++          rifs,
++        );
++        if (matchedSymbolOrFile) {
++          if (isSymbolNotRif(matchedSymbolOrFile)) {
++            return (
++              <SymbolLink content={content} symbol={matchedSymbolOrFile} />
+             );
+-            if (matchedSymbolOrFile) {
+-              if (isSymbolNotRif(matchedSymbolOrFile)) {
+-                return (
+-                  <SymbolLink content={content} symbol={matchedSymbolOrFile} />
+-                );
+-              } else {
+-                return <FilenameLink rif={matchedSymbolOrFile} />;
+-              }
+-            }
++          } else {
++            return <FilenameLink rif={matchedSymbolOrFile} />;
+           }
+-          if (codeProps.className?.includes("language-mermaid")) {
+-            const codeText = String(codeProps.children || "");
+-            return <MermaidBlock code={codeText} />;
+-          }
+-          return <code {...codeProps}>{codeProps.children}</code>;
+-        },
+-        img: ({ ...imgProps }) => {
+-          return (
+-            <SecureImageComponent
+-              src={imgProps.src}
+-              alt={imgProps.alt}
+-              title={imgProps.title}
+-              className={imgProps.className}
+-            />
+-          );
+-        },
+-      },
++        }
++      }
++      if (codeProps.className?.includes("language-mermaid")) {
++        const codeText = String(codeProps.children || "");
++        return <MermaidBlock code={codeText} />;
++      }
++      return <code {...codeProps}>{codeProps.children}</code>;
+     },
+-  });
+-
+-  useEffect(() => {
+-    // Streaming chunks render as lightweight plain text; only the completed
+-    // message pays for Markdown/rehype/highlight/KaTeX parsing once.
+-    if (props.isStreaming) return;
+-    setMarkdownSource(
+-      // some patches to source markdown are applied here:
+-      fixDoubleDollarNewLineLatex(patchNestedMarkdown(props.source ?? "")),
+-    );
+-  }, [props.source, allSymbols, props.isStreaming]);
++    img: ({ node: _node, ...imgProps }: any) => {
++      return (
++        <SecureImageComponent
++          src={imgProps.src}
++          alt={imgProps.alt}
++          title={imgProps.title}
++          className={imgProps.className}
++        />
++      );
++    },
++  };
+ 
+   const uiConfig = useAppSelector(selectUIConfig);
+   const codeWrapState = uiConfig?.codeWrap ? "pre-wrap" : "pre";
+@@ -457,7 +409,62 @@ const StyledMarkdownPreview = memo(function StyledMarkdownPreview(
+       whiteSpace={codeWrapState}
+       bgColor={props.useParentBackgroundColor ? "" : vscBackground}
+     >
+-      {reactContent}
++      <ReactMarkdown
++        remarkPlugins={[
++          remarkGfm,
++          remarkTables,
++          [
++            remarkMath,
++            {
++              singleDollarTextMath: false,
++            },
++          ],
++          () => (tree: any) => {
++            const lastNode = tree.children[tree.children.length - 1];
++            const lastCodeNode = lastNode?.type === "code" ? lastNode : null;
++
++            visit(tree, "code", (node: any) => {
++              if (!node.lang) {
++                node.lang = "";
++              } else if (node.lang.includes(".")) {
++                node.lang = node.lang.split(".").slice(-1)[0];
++              }
++
++              node.data = node.data || {};
++              node.data.hProperties = node.data.hProperties || {};
++
++              node.data.hProperties["data-islastcodeblock"] =
++                lastCodeNode === node;
++              node.data.hProperties["data-codeblockcontent"] = node.value;
++
++              if (node.meta) {
++                const meta = node.meta.split(" ");
++                node.data.hProperties["data-relativefilepath"] = meta[0];
++                node.data.hProperties.range = meta[1];
++              }
++            });
++          },
++        ]}
++        rehypePlugins={[
++          rehypeKatex as any,
++          rehypeHighlightPlugin(),
++          () => {
++            let codeBlockIndex = 0;
++            return (tree: any) => {
++              visit(tree, { tagName: "pre" }, (node: any) => {
++                node.properties = {
++                  ...(node.properties ?? {}),
++                  "data-codeblockindex": codeBlockIndex,
++                };
++                codeBlockIndex++;
++              });
++            };
++          },
++        ]}
++        components={markdownComponents as any}
++      >
++        {processedSource}
++      </ReactMarkdown>
+     </StyledMarkdown>
+   );
+ });
+diff --git a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx b/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
+index e7650df4c..22dc09d45 100644
+--- a/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
++++ b/gui/src/components/mainInput/belowMainInput/ThinkingBlockPeek.tsx
+@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
+ import styled from "styled-components";
+ 
+ import { AnimatedEllipsis } from "../../AnimatedEllipsis";
++import { useAppSelector } from "../../../redux/hooks";
+ import { useStickToBottom } from "../../../pages/gui/useStickToBottom";
+ import { usePersistentDisclosure } from "../../../pages/gui/usePersistentDisclosure";
+ import StyledMarkdownPreview from "../../StyledMarkdownPreview";
+@@ -35,27 +36,44 @@ function ThinkingBlockPeek({
+   inProgress,
+   tokens,
+ }: ThinkingBlockPeekProps) {
++  // Subscribe inside the block itself: virtualized history rows are memoized
++  // by item identity, so a row must not stay stuck in its streaming render
++  // when only the global streaming flag changes at the end of the turn.
++  const isStreaming = useAppSelector((state) => state.session.isStreaming);
++  const isLastHistoryItem = useAppSelector(
++    (state) => state.session.history.length === index + 1,
++  );
++  const active = Boolean(inProgress) && isStreaming && isLastHistoryItem;
+   const [open, setOpen] = usePersistentDisclosure(
+     `thinking:${index}:${content.slice(0, 64)}`,
+     false,
+   );
+-  const effectiveOpen = open || Boolean(inProgress);
++  // Auto-open while streaming, but let the user collapse it at any time.
++  const [streamingOpen, setStreamingOpen] = useState(true);
++  const effectiveOpen = active ? streamingOpen : open;
++  const toggleOpen = () => {
++    if (active) {
++      setStreamingOpen((value) => !value);
++    } else {
++      setOpen(!open);
++    }
++  };
+   const [startTime, setStartTime] = useState<number | null>(null);
+   const [elapsedTime, setElapsedTime] = useState<string>("");
+   const scrollRef = useRef<HTMLDivElement>(null);
+   const contentRef = useRef<HTMLDivElement>(null);
+   const { scrollToBottom } = useStickToBottom(scrollRef, {
+     contentRef,
+-    resetKey: `${effectiveOpen}:${inProgress ? "streaming" : "done"}`,
++    resetKey: `${effectiveOpen}:${active ? "streaming" : "done"}`,
+     threshold: 24,
+     enabled: effectiveOpen,
+   });
+ 
+   useEffect(() => {
+-    if (effectiveOpen && inProgress) {
++    if (effectiveOpen && active) {
+       scrollToBottom();
+     }
+-  }, [content, inProgress, effectiveOpen, scrollToBottom]);
++  }, [content, active, effectiveOpen, scrollToBottom]);
+ 
+   const duplicateRedactedThinkingBlock =
+     prevItem &&
+@@ -64,7 +82,7 @@ function ThinkingBlockPeek({
+     prevItem.message.redactedThinking;
+ 
+   useEffect(() => {
+-    if (inProgress) {
++    if (active) {
+       setStartTime(Date.now());
+       setElapsedTime("");
+     } else if (startTime) {
+@@ -73,7 +91,7 @@ function ThinkingBlockPeek({
+       const diffString = `${(diff / 1000).toFixed(1)}s`;
+       setElapsedTime(diffString);
+     }
+-  }, [inProgress]);
++  }, [active]);
+ 
+   return duplicateRedactedThinkingBlock ? null : (
+     <div className="thread-message">
+@@ -85,9 +103,9 @@ function ThinkingBlockPeek({
+             data-testid="thinking-block-peek"
+             aria-expanded={effectiveOpen}
+             aria-controls={`thinking-block-content-${index}`}
+-            onClick={() => setOpen(!effectiveOpen)}
++            onClick={toggleOpen}
+           >
+-            {inProgress ? (
++            {active ? (
+               <span className="animate-pulse">
+                 {redactedThinking ? "Redacted Thinking" : "Thinking"}
+                 <AnimatedEllipsis />
+@@ -106,46 +124,32 @@ function ThinkingBlockPeek({
+             )}
+           </Button>
+         </div>
+-        <div className="relative">
+-          <div
+-            id={`thinking-block-content-${index}`}
+-            ref={scrollRef}
+-            className={`no-scrollbar overscroll-contain overflow-y-auto transition-opacity duration-200 ${
+-              effectiveOpen ? "max-h-[150px] opacity-100" : "max-h-0 opacity-0"
+-            }`}
+-          >
+-            <div ref={contentRef}>
+-              {redactedThinking ? (
+-                <div className="text-description pl-5 text-xs italic">
+-                  Thinking content redacted due to safety reasons.
+-                </div>
+-              ) : inProgress ? (
+-                <div className="text-description max-w-full whitespace-pre-wrap break-words px-1 text-xs">
+-                  {content}
+-                </div>
+-              ) : (
+-                <MarkdownWrapper>
+-                  <StyledMarkdownPreview
+-                    isRenderingInStepContainer
+-                    source={content}
+-                    itemIndex={index}
+-                  />
+-                </MarkdownWrapper>
+-              )}
+-            </div>
++        <div
++          id={`thinking-block-content-${index}`}
++          ref={scrollRef}
++          className={`no-scrollbar overscroll-contain overflow-y-auto transition-opacity duration-200 ${
++            effectiveOpen ? "max-h-[150px] opacity-100" : "max-h-0 opacity-0"
++          }`}
++        >
++          <div ref={contentRef}>
++            {redactedThinking ? (
++              <div className="text-description pl-5 text-xs italic">
++                Thinking content redacted due to safety reasons.
++              </div>
++            ) : active ? (
++              <div className="text-description max-w-full whitespace-pre-wrap break-words px-1 text-xs">
++                {content}
++              </div>
++            ) : (
++              <MarkdownWrapper>
++                <StyledMarkdownPreview
++                  isRenderingInStepContainer
++                  source={content}
++                  itemIndex={index}
++                />
++              </MarkdownWrapper>
++            )}
+           </div>
+-          {effectiveOpen && (
+-            <>
+-              <div
+-                aria-hidden="true"
+-                className="pointer-events-none absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-[var(--vscode-editor-background)] to-transparent"
+-              />
+-              <div
+-                aria-hidden="true"
+-                className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-[var(--vscode-editor-background)] to-transparent"
+-              />
+-            </>
+-          )}
+         </div>
+       </div>
+     </div>
+diff --git a/gui/src/components/ui-parity.test.tsx b/gui/src/components/ui-parity.test.tsx
+index 36cae041c..54d4eb92b 100644
+--- a/gui/src/components/ui-parity.test.tsx
++++ b/gui/src/components/ui-parity.test.tsx
+@@ -1,12 +1,16 @@
+-import { fireEvent, render, screen } from "@testing-library/react";
++import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+ import { Provider } from "react-redux";
+-import ReactMarkdown from "react-markdown";
+-import remarkGfm from "remark-gfm";
+ import { describe, expect, it } from "vitest";
+ 
+ import { MockIdeMessenger } from "../context/MockIdeMessenger";
+ import { EMPTY_CONFIG, updateConfig } from "../redux/slices/configSlice";
+-import { setContextPercentage } from "../redux/slices/sessionSlice";
++import {
++  setActive,
++  setContextPercentage,
++  setInactive,
++  streamUpdate,
++  submitEditorAndInitAtIndex,
++} from "../redux/slices/sessionSlice";
+ import { setQuotedMessage, setStreamError } from "../redux/slices/uiSlice";
+ import { setupStore } from "../redux/store";
+ import { renderWithProviders } from "../util/test/render";
+@@ -14,6 +18,8 @@ import { CompletionCard } from "./StepContainer/CompletionCard";
+ import MessageMediaPreview from "./MessageMediaPreview";
+ import QuotedMessagePreview from "./mainInput/QuotedMessagePreview";
+ import StreamErrorRow from "./mainInput/StreamErrorRow";
++import ThinkingBlockPeek from "./mainInput/belowMainInput/ThinkingBlockPeek";
++import StyledMarkdownPreview from "./StyledMarkdownPreview";
+ import { SearchResultsDisplay } from "../pages/gui/ToolCallDiv/SearchResultsDisplay";
+ import { TaskHeader } from "../pages/gui/TaskHeader";
+ 
+@@ -119,13 +125,75 @@ describe("GUI Cline-parity components", () => {
+     expect(screen.getByTestId("task-header-compact")).toBeInTheDocument();
+   });
+ 
+-  it("renders GFM tables and task lists through remark-gfm", () => {
+-    render(
+-      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+-        {"| h1 | h2 |\n| --- | --- |\n| cellA | cellB |\n\n- [x] done task"}
+-      </ReactMarkdown>,
++  it("renders GFM tables and task lists through remark-gfm in StyledMarkdownPreview", async () => {
++    await renderWithProviders(
++      <StyledMarkdownPreview
++        source={
++          "| h1 | h2 |\n| --- | --- |\n| cellA | cellB |\n\n- [x] done task"
++        }
++      />,
+     );
+-    expect(screen.getByText("cellA")).toBeInTheDocument();
++    await waitFor(() => {
++      expect(screen.getByText("cellA")).toBeInTheDocument();
++    });
+     expect(screen.getByText("done task")).toBeInTheDocument();
+   });
++
++  it("allows collapsing an in-progress thinking block", async () => {
++    const store = setupStore({ ideMessenger: new MockIdeMessenger() });
++    store.dispatch(
++      submitEditorAndInitAtIndex({
++        editorState: { type: "doc", content: [] },
++        index: 0,
++      }),
++    );
++    store.dispatch(
++      streamUpdate([
++        { role: "thinking", content: "streaming reasoning" } as any,
++      ]),
++    );
++    store.dispatch(setActive());
++    render(
++      <Provider store={store}>
++        <ThinkingBlockPeek
++          content="streaming reasoning"
++          index={2}
++          prevItem={null}
++          inProgress={true}
++        />
++      </Provider>,
++    );
++    const button = screen.getByTestId("thinking-block-peek");
++    expect(button).toHaveAttribute("aria-expanded", "true");
++    fireEvent.click(button);
++    expect(button).toHaveAttribute("aria-expanded", "false");
++  });
++
++  it("closes active reasoning when the stream becomes inactive", () => {
++    const store = setupStore({ ideMessenger: new MockIdeMessenger() });
++    store.dispatch(
++      submitEditorAndInitAtIndex({
++        editorState: { type: "doc", content: [] },
++        index: 0,
++      }),
++    );
++    store.dispatch(
++      streamUpdate([
++        {
++          role: "assistant",
++          content: `${String.fromCharCode(60)}think>partial reasoning`,
++        } as any,
++      ]),
++    );
++    const history = store.getState().session.history;
++    const assistant = history[history.length - 1];
++    expect(assistant.reasoning?.active).toBe(true);
++
++    store.dispatch(setInactive());
++    const closed = store.getState().session.history[
++      store.getState().session.history.length - 1
++    ];
++    expect(closed.reasoning?.active).toBe(false);
++    expect(closed.reasoning?.endAt).toBeDefined();
++  });
+ });
+diff --git a/gui/src/pages/gui/Chat.tsx b/gui/src/pages/gui/Chat.tsx
+index f904cd862..1ed171ad3 100644
+--- a/gui/src/pages/gui/Chat.tsx
++++ b/gui/src/pages/gui/Chat.tsx
+@@ -418,7 +418,7 @@ export function Chat() {
+               redactedThinking={message.redactedThinking}
+               index={index}
+               prevItem={index > 0 ? history[index - 1] : null}
+-              inProgress={index === history.length - 1 && isStreaming}
++              inProgress={index === history.length - 1}
+               signature={message.signature}
+             />
+           </div>
+diff --git a/gui/src/redux/slices/sessionSlice.ts b/gui/src/redux/slices/sessionSlice.ts
+index 259a03a12..968666b53 100644
+--- a/gui/src/redux/slices/sessionSlice.ts
++++ b/gui/src/redux/slices/sessionSlice.ts
+@@ -593,6 +593,17 @@ export const sessionSlice = createSlice({
+         curMessage.isGatheringContext = false;
+       }
+ 
++      // Never leave a reasoning block stuck in the streaming state after a
++      // turn ends (tool call, attempt_completion, cancel, recover, error).
++      for (const item of state.history) {
++        if (item.reasoning?.active) {
++          item.reasoning.active = false;
++          if (!item.reasoning.endAt) {
++            item.reasoning.endAt = Date.now();
++          }
++        }
++      }
++
+       state.isStreaming = false;
+     },
+     abortStream: (state) => {
+-- 
+2.53.0
+
